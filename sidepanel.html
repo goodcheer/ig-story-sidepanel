@@ -15,7 +15,7 @@
           <p class="subtitle" id="tab-status-text">현재 탭 확인 중...</p>
         </div>
       </div>
-      <span class="version-badge">v2.0</span>
+      <span class="version-badge">v2.1</span>
     </header>
 
     <main class="content">
@@ -30,10 +30,10 @@
         </button>
       </section>
 
-      <!-- Card 1: Photo Upload -->
+      <!-- Card 1: Photo & Caption Upload -->
       <section class="card">
         <div class="card-header">
-          <h2>1. 스토리 사진 업로드</h2>
+          <h2>1. 스토리 사진 · 캡션</h2>
           <button type="button" class="text-btn hidden" id="btn-clear-photo">지우기</button>
         </div>
 
@@ -60,6 +60,29 @@
           </div>
         </div>
 
+        <div class="caption-box">
+          <div class="caption-head">
+            <label for="caption-input">스토리 캡션 (하단 문구)</label>
+            <span class="char-count" id="caption-count">0 / 200</span>
+          </div>
+          <textarea
+            id="caption-input"
+            rows="2"
+            maxlength="200"
+            placeholder="모바일의 '캡션 추가' 자리에 들어갈 문구를 입력하세요 (선택)"
+          ></textarea>
+          <div class="caption-options">
+            <label class="check-label">
+              <input type="checkbox" id="chk-api-caption" checked />
+              <span>업로드 시 스토리 캡션(API) 자동 전송</span>
+            </label>
+            <label class="check-label">
+              <input type="checkbox" id="chk-burn-caption" />
+              <span>사진 하단에도 문구 직접 합성 (미리보기 반영)</span>
+            </label>
+          </div>
+        </div>
+
         <div class="action-row">
           <button type="button" class="btn btn-primary" id="btn-upload" disabled>
             현재 인스타 탭에 사진 첨부
@@ -70,7 +93,7 @@
         </div>
 
         <p class="status-msg" id="upload-status">
-          사진을 선택하면 모바일 모드와 화면 회전 우회를 자동으로 적용하고 스토리 첨부를 준비합니다.
+          사진과 캡션을 입력하면 모바일·회전 우회를 적용하고 스토리 업로드를 준비합니다.
         </p>
       </section>
 

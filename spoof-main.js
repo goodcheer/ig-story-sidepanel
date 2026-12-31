@@ -301,4 +301,139 @@
     }
     return origInputClick.apply(this, args);
   };
+
+  // 6. Inject pending Story caption into Instagram's configure_to_story request
+  //    (Instagram mobile web sends caption="" because its web UI lacks the caption bar).
+  function isStoryConfigureUrl(rawUrl) {
+    try {
+      const url = typeof rawUrl === 'string' ? rawUrl : String(rawUrl || '');
+      return /configure_to_story/i.test(url);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function getPendingCaption() {
+    const text = document.documentElement?.dataset?.igStoryCaption || '';
+    return text.trim();
+  }
+
+  function injectCaptionIntoBody(body, caption) {
+    if (!caption) return { body, modified: false };
+    try {
+      if (typeof body === 'string') {
+        const trimmed = body.trim();
+        if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+          const parsed = JSON.parse(trimmed);
+          parsed.caption = caption;
+          return { body: JSON.stringify(parsed), modified: true };
+        }
+        const params = new URLSearchParams(body);
+        params.set('caption', caption);
+        return { body: params.toString(), modified: true };
+      }
+
+      if (body instanceof URLSearchParams) {
+        const next = new URLSearchParams(body.toString());
+        next.set('caption', caption);
+        return { body: next, modified: true };
+      }
+
+      if (typeof FormData !== 'undefined' && body instanceof FormData) {
+        body.set('caption', caption);
+        return { body, modified: true };
+      }
+    } catch (_) {
+      // Leave body untouched on unexpected format
+    }
+    return { body, modified: false };
+  }
+
+  function emitCaptionSent(detail) {
+    try {
+      if (detail.ok && document.documentElement) {
+        delete document.documentElement.dataset.igStoryCaption;
+      }
+      document.dispatchEvent(
+        new CustomEvent('__ig_story_caption_sent__', { detail })
+      );
+    } catch (_) {
+      // Ignore
+    }
+  }
+
+  // Wrap window.fetch
+  const origFetch = window.fetch.bind(window);
+  window.fetch = async function patchedFetch(input, init) {
+    const url = input instanceof Request ? input.url : String(input || '');
+    const caption = getPendingCaption();
+
+    if (caption && isStoryConfigureUrl(url)) {
+      try {
+        let modified = false;
+        let response;
+
+        if (input instanceof Request && (!init || init.body === undefined)) {
+          const textBody = await input.clone().text();
+          const res = injectCaptionIntoBody(textBody, caption);
+          modified = res.modified;
+          const nextReq = modified ? new Request(input, { body: res.body }) : input;
+          response = await origFetch(nextReq);
+        } else if (init && init.body !== undefined) {
+          const res = injectCaptionIntoBody(init.body, caption);
+          modified = res.modified;
+          const nextInit = modified ? { ...init, body: res.body } : init;
+          response = await origFetch(input, nextInit);
+        } else {
+          response = await origFetch(input, init);
+        }
+
+        if (modified) {
+          emitCaptionSent({
+            ok: response.ok,
+            status: response.status,
+            caption,
+            transport: 'fetch',
+          });
+        }
+        return response;
+      } catch (_) {
+        // Fall back to untouched fetch
+      }
+    }
+
+    return origFetch(input, init);
+  };
+
+  // Wrap XMLHttpRequest
+  const origXhrOpen = XMLHttpRequest.prototype.open;
+  const origXhrSend = XMLHttpRequest.prototype.send;
+
+  XMLHttpRequest.prototype.open = function patchedXhrOpen(method, url, ...rest) {
+    this.__igStoryUrl = typeof url === 'string' ? url : String(url || '');
+    return origXhrOpen.call(this, method, url, ...rest);
+  };
+
+  XMLHttpRequest.prototype.send = function patchedXhrSend(body) {
+    const caption = getPendingCaption();
+    if (caption && isStoryConfigureUrl(this.__igStoryUrl)) {
+      const res = injectCaptionIntoBody(body, caption);
+      if (res.modified) {
+        this.addEventListener(
+          'loadend',
+          () => {
+            emitCaptionSent({
+              ok: this.status >= 200 && this.status < 300,
+              status: this.status,
+              caption,
+              transport: 'xhr',
+            });
+          },
+          { once: true }
+        );
+        return origXhrSend.call(this, res.body);
+      }
+    }
+    return origXhrSend.call(this, body);
+  };
 })();

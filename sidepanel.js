@@ -11,6 +11,10 @@ const previewImg = document.getElementById('preview-img');
 const previewName = document.getElementById('preview-name');
 const previewDim = document.getElementById('preview-dim');
 const btnClearPhoto = document.getElementById('btn-clear-photo');
+const captionInput = document.getElementById('caption-input');
+const captionCount = document.getElementById('caption-count');
+const chkApiCaption = document.getElementById('chk-api-caption');
+const chkBurnCaption = document.getElementById('chk-burn-caption');
 const btnUpload = document.getElementById('btn-upload');
 const btnCancelArmed = document.getElementById('btn-cancel-armed');
 const uploadStatus = document.getElementById('upload-status');
@@ -26,13 +30,22 @@ let isInstagramTab = false;
 let mobileEnabled = false;
 let currentProfile = 'android';
 let selectedFile = null;
-let selectedDataUrl = null;
-let previewObjectUrl = null;
+let selectedOriginalDataUrl = null;
+let selectedImageEl = null;
+let captionSyncTimer = null;
 
 function setStatus(text, variant = '', showCancel = false) {
   uploadStatus.textContent = text;
   uploadStatus.className = 'status-msg' + (variant ? ` ${variant}` : '');
   btnCancelArmed.classList.toggle('hidden', !showCancel);
+}
+
+function getCaptionText() {
+  return captionInput.value.trim();
+}
+
+function updateCharCount() {
+  captionCount.textContent = `${captionInput.value.length} / 200`;
 }
 
 function renderProfileButtons(profile) {
@@ -75,6 +88,20 @@ async function getActiveTab() {
   return tabs[0] || null;
 }
 
+async function syncCaptionToTab(tabId = activeTabId) {
+  if (typeof tabId !== 'number') return false;
+  const text = chkApiCaption.checked ? getCaptionText() : '';
+  try {
+    const res = await chrome.tabs.sendMessage(tabId, {
+      type: 'IG_SET_CAPTION',
+      caption: text,
+    });
+    return Boolean(res?.ok);
+  } catch (_) {
+    return false;
+  }
+}
+
 async function refreshTabState() {
   const tab = await getActiveTab();
   activeTabId = typeof tab?.id === 'number' ? tab.id : null;
@@ -99,6 +126,10 @@ async function refreshTabState() {
       pageInfo = await chrome.tabs.sendMessage(activeTabId, { type: 'IG_PING' });
       if (pageInfo?.mobileActive) {
         mobileEnabled = true;
+      }
+      // Keep caption synchronized with the active Instagram tab
+      if (chkApiCaption.checked && getCaptionText()) {
+        await syncCaptionToTab(activeTabId);
       }
     } catch (_) {
       // Content script may still be loading
@@ -150,6 +181,116 @@ function readFileAsDataUrl(file) {
   });
 }
 
+function loadImageElement(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('이미지를 디코딩할 수 없습니다.'));
+    img.src = src;
+  });
+}
+
+function wrapTextLines(ctx, text, maxWidth) {
+  const paragraphs = text.split(/\r?\n/);
+  const lines = [];
+
+  for (const para of paragraphs) {
+    if (!para.trim()) {
+      lines.push('');
+      continue;
+    }
+    let current = '';
+    for (const ch of Array.from(para)) {
+      const test = current + ch;
+      if (ctx.measureText(test).width > maxWidth && current.length > 0) {
+        lines.push(current.trimEnd());
+        current = ch.trimStart();
+      } else {
+        current = test;
+      }
+    }
+    if (current) lines.push(current);
+  }
+  return lines;
+}
+
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function renderCompositedDataUrl() {
+  if (!selectedOriginalDataUrl) return null;
+  const caption = getCaptionText();
+  if (!chkBurnCaption.checked || !caption || !selectedImageEl) {
+    return selectedOriginalDataUrl;
+  }
+
+  const w = selectedImageEl.naturalWidth;
+  const h = selectedImageEl.naturalHeight;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return selectedOriginalDataUrl;
+
+  ctx.drawImage(selectedImageEl, 0, 0, w, h);
+
+  const fontSize = Math.max(20, Math.round(Math.min(w, h) * 0.042));
+  const lineHeight = Math.round(fontSize * 1.38);
+  const padX = Math.round(fontSize * 0.85);
+  const padY = Math.round(fontSize * 0.55);
+  const maxTextWidth = Math.round(w * 0.82);
+
+  ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const lines = wrapTextLines(ctx, caption, maxTextWidth);
+  const widestLine = Math.min(
+    maxTextWidth,
+    Math.max(...lines.map((line) => ctx.measureText(line).width), fontSize * 2)
+  );
+
+  const boxW = Math.min(w - Math.round(w * 0.08), Math.round(widestLine + padX * 2));
+  const boxH = lines.length * lineHeight + padY * 2;
+  const boxX = Math.round((w - boxW) / 2);
+  // Place comfortably in the lower safe zone above Instagram's Story bottom action bar
+  const boxY = Math.max(
+    Math.round(h * 0.1),
+    Math.round(h * 0.84 - boxH)
+  );
+
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+  drawRoundedRect(ctx, boxX, boxY, boxW, boxH, Math.round(fontSize * 0.48));
+  ctx.fill();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+  ctx.shadowBlur = Math.round(fontSize * 0.15);
+  const centerX = Math.round(w / 2);
+  lines.forEach((line, idx) => {
+    const y = boxY + padY + lineHeight * idx + lineHeight / 2;
+    ctx.fillText(line, centerX, y);
+  });
+
+  return canvas.toDataURL('image/jpeg', 0.93);
+}
+
+function updateLivePreview() {
+  if (!selectedFile || !selectedOriginalDataUrl) return;
+  const dataUrl = renderCompositedDataUrl();
+  if (dataUrl) {
+    previewImg.src = dataUrl;
+  }
+}
+
 async function handleSelectedFile(file) {
   if (!file) return;
   if (!file.type.startsWith('image/')) {
@@ -159,20 +300,26 @@ async function handleSelectedFile(file) {
 
   try {
     selectedFile = file;
-    selectedDataUrl = await readFileAsDataUrl(file);
+    selectedOriginalDataUrl = await readFileAsDataUrl(file);
+    selectedImageEl = null;
 
-    if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
-    previewObjectUrl = URL.createObjectURL(file);
-    previewImg.src = previewObjectUrl;
+    try {
+      selectedImageEl = await loadImageElement(selectedOriginalDataUrl);
+    } catch (_) {
+      // HEIC may not decode in Canvas; still allow direct file upload without burn-in
+      selectedImageEl = null;
+    }
+
     previewName.textContent = file.name;
-    previewDim.textContent = `${(file.size / 1024).toFixed(1)} KB`;
+    if (selectedImageEl) {
+      previewDim.textContent = `${selectedImageEl.naturalWidth} × ${
+        selectedImageEl.naturalHeight
+      }px · ${(file.size / 1024).toFixed(1)} KB`;
+    } else {
+      previewDim.textContent = `${(file.size / 1024).toFixed(1)} KB`;
+    }
 
-    previewImg.onload = () => {
-      previewDim.textContent = `${previewImg.naturalWidth} × ${previewImg.naturalHeight}px · ${(
-        file.size / 1024
-      ).toFixed(1)} KB`;
-    };
-
+    updateLivePreview();
     dropzoneEmpty.classList.add('hidden');
     previewWrap.classList.remove('hidden');
     btnClearPhoto.classList.remove('hidden');
@@ -185,7 +332,7 @@ async function handleSelectedFile(file) {
 }
 
 async function injectSelectedFileToInstagram() {
-  if (!selectedFile || !selectedDataUrl) return;
+  if (!selectedFile || !selectedOriginalDataUrl) return;
 
   await refreshTabState();
 
@@ -232,25 +379,40 @@ async function injectSelectedFileToInstagram() {
     return;
   }
 
-  setStatus(`"${selectedFile.name}"을(를) 인스타그램에 전달하는 중...`, 'info', false);
+  // Always sync API caption right before attaching the photo.
+  await syncCaptionToTab(targetTabId);
+
+  const shouldBurn = chkBurnCaption.checked && Boolean(getCaptionText()) && Boolean(selectedImageEl);
+  const uploadDataUrl = shouldBurn ? renderCompositedDataUrl() : selectedOriginalDataUrl;
+  const uploadMime = shouldBurn ? 'image/jpeg' : selectedFile.type || 'image/jpeg';
+  const uploadName = shouldBurn
+    ? selectedFile.name.replace(/\.[^.]+$/, '') + '_caption.jpg'
+    : selectedFile.name;
+
+  setStatus(`"${uploadName}"을(를) 인스타그램에 전달하는 중...`, 'info', false);
 
   try {
     const res = await chrome.tabs.sendMessage(targetTabId, {
       type: 'IG_INJECT_FILE',
-      name: selectedFile.name,
-      mimeType: selectedFile.type || 'image/jpeg',
-      dataUrl: selectedDataUrl,
+      name: uploadName,
+      mimeType: uploadMime,
+      dataUrl: uploadDataUrl,
     });
+
+    const captionNote =
+      chkApiCaption.checked && getCaptionText()
+        ? ' (캡션 자동 전송 대기 중)'
+        : '';
 
     if (res?.status === 'attached') {
       setStatus(
-        `"${selectedFile.name}" 첨부 완료! 왼쪽 인스타그램 화면에서 스토리를 공유하세요.`,
+        `"${uploadName}" 첨부 완료!${captionNote} 인스타그램에서 '내 스토리에 추가'를 누르세요.`,
         'success',
         false
       );
     } else if (res?.status === 'armed') {
       setStatus(
-        `"${selectedFile.name}" 준비 완료 → 인스타그램에서 '내 스토리(+)'를 누르면 파일 선택창 없이 바로 첨부됩니다.`,
+        `"${uploadName}" 준비 완료${captionNote} → 인스타그램에서 '내 스토리(+)'를 누르면 자동 첨부됩니다.`,
         'info',
         true
       );
@@ -262,7 +424,44 @@ async function injectSelectedFileToInstagram() {
   }
 }
 
-// Event listeners
+// Caption event listeners
+captionInput.addEventListener('input', () => {
+  updateCharCount();
+  updateLivePreview();
+
+  if (captionSyncTimer) clearTimeout(captionSyncTimer);
+  captionSyncTimer = setTimeout(async () => {
+    captionSyncTimer = null;
+    if (!isInstagramTab || activeTabId === null) return;
+    const ok = await syncCaptionToTab(activeTabId);
+    if (ok && chkApiCaption.checked && getCaptionText()) {
+      setStatus(
+        '스토리 캡션이 동기화되었습니다. 인스타그램에서 스토리를 올리면 함께 전송됩니다.',
+        'info',
+        false
+      );
+    }
+  }, 250);
+});
+
+chkApiCaption.addEventListener('change', async () => {
+  if (isInstagramTab && activeTabId !== null) {
+    await syncCaptionToTab(activeTabId);
+  }
+});
+
+chkBurnCaption.addEventListener('change', () => {
+  updateLivePreview();
+  if (selectedFile && chkBurnCaption.checked && getCaptionText()) {
+    setStatus(
+      '사진 하단 문구가 미리보기에 반영되었습니다. "현재 인스타 탭에 사진 첨부"를 눌러 적용하세요.',
+      'info',
+      false
+    );
+  }
+});
+
+// Photo dropzone & upload listeners
 dropzone.addEventListener('click', () => {
   fileInput.value = '';
   fileInput.click();
@@ -304,11 +503,8 @@ dropzone.addEventListener('drop', (e) => {
 
 btnClearPhoto.addEventListener('click', async () => {
   selectedFile = null;
-  selectedDataUrl = null;
-  if (previewObjectUrl) {
-    URL.revokeObjectURL(previewObjectUrl);
-    previewObjectUrl = null;
-  }
+  selectedOriginalDataUrl = null;
+  selectedImageEl = null;
   previewImg.removeAttribute('src');
   dropzoneEmpty.classList.remove('hidden');
   previewWrap.classList.add('hidden');
@@ -319,7 +515,7 @@ btnClearPhoto.addEventListener('click', async () => {
     chrome.tabs.sendMessage(activeTabId, { type: 'IG_DISARM_FILE' }).catch(() => {});
   }
   setStatus(
-    '사진을 선택하면 모바일 모드와 화면 회전 우회를 자동으로 적용하고 스토리 첨부를 준비합니다.',
+    '사진과 캡션을 입력하면 모바일·회전 우회를 적용하고 스토리 업로드를 준비합니다.',
     '',
     false
   );
@@ -425,8 +621,12 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (!msg || typeof msg.type !== 'string') return;
   if (msg.type === 'IG_INJECT_EVENT') {
     if (msg.status === 'attached') {
+      const captionNote =
+        chkApiCaption.checked && getCaptionText()
+          ? ' (캡션 자동 전송 대기 중)'
+          : '';
       setStatus(
-        `"${msg.fileName}" 첨부 완료! 인스타그램 화면에서 스토리를 편집·공유하세요.`,
+        `"${msg.fileName}" 첨부 완료!${captionNote} 인스타그램에서 '내 스토리에 추가'를 누르세요.`,
         'success',
         false
       );
@@ -437,6 +637,22 @@ chrome.runtime.onMessage.addListener((msg) => {
     }
   } else if (msg.type === 'IG_ROTATE_STATE') {
     rotateAlert.classList.toggle('hidden', !msg.rotatePromptDetected);
+  } else if (msg.type === 'IG_CAPTION_RESULT') {
+    if (msg.ok) {
+      setStatus(
+        `스토리 캡션("${msg.caption}")이 업로드 요청에 포함되어 전송되었습니다! (HTTP ${msg.status})`,
+        'success',
+        false
+      );
+      captionInput.value = '';
+      updateCharCount();
+    } else {
+      setStatus(
+        `스토리 캡션 전송 응답: HTTP ${msg.status}. 표시되지 않으면 "사진 하단에도 문구 직접 합성" 옵션을 사용해 보세요.`,
+        'error',
+        false
+      );
+    }
   }
 });
 
@@ -450,4 +666,5 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
 });
 
+updateCharCount();
 refreshTabState().catch(() => {});

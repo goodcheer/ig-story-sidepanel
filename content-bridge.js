@@ -176,6 +176,18 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
+  // Forward Story caption injection result from spoof-main.js back to Side Panel.
+  document.addEventListener('__ig_story_caption_sent__', (event) => {
+    const detail = event?.detail || {};
+    notifyPanel({
+      type: 'IG_CAPTION_RESULT',
+      ok: Boolean(detail.ok),
+      status: detail.status,
+      caption: detail.caption || '',
+      transport: detail.transport || '',
+    });
+  });
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg.type !== 'string') return false;
 
@@ -186,8 +198,22 @@
         mobileActive: isMobileActive(),
         profile: document.documentElement?.dataset?.igStoryMobileActive || null,
         rotatePromptDetected: hasRotatePrompt(),
+        pendingCaption: document.documentElement?.dataset?.igStoryCaption || '',
         viewport: { width: window.innerWidth, height: window.innerHeight },
       });
+      return false;
+    }
+
+    if (msg.type === 'IG_SET_CAPTION') {
+      const text = typeof msg.caption === 'string' ? msg.caption.trim() : '';
+      if (document.documentElement) {
+        if (text) {
+          document.documentElement.dataset.igStoryCaption = text;
+        } else {
+          delete document.documentElement.dataset.igStoryCaption;
+        }
+      }
+      sendResponse({ ok: true, caption: text });
       return false;
     }
 

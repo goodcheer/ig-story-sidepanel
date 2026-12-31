@@ -1,4 +1,4 @@
-# IG Story Side Panel (Chrome MV3 Extension · v2.0.0)
+# IG Story Side Panel (Chrome MV3 Extension · v2.1.0)
 
 `<iframe>`으로 인스타그램을 억지로 띄우지 않고, **실제 Chrome 탭의 인증된 인스타그램 세션**에 모바일 모드와 화면 회전(Portrait) 우회만 적용해 주는 사이드 패널 도우미 확장 프로그램입니다.
 
@@ -9,6 +9,9 @@
   - 선택한 `instagram.com` 탭에만 `declarativeNetRequest` 세션 규칙으로 모바일 `User-Agent` 적용 (다른 탭 영향 없음).
   - `MAIN` world (`document_start`)에서 `screen.width/height`, `screen.orientation` (`portrait-primary`, `angle: 0`), `window.orientation`, `window.innerWidth`, `window.visualViewport.width`, `matchMedia('(orientation: portrait/landscape)')` 등을 세로 모바일 환경으로 스푸핑.
   - 창 너비가 너무 넓어 CSS `@media (orientation: landscape)`로 회전 안내가 감지되면, 사이드 패널에 경고를 띄우고 **현재 탭을 세로 창(430×880)으로 전환**하는 원클릭 버튼을 제공합니다.
+- **스토리 캡션(하단 문구) 지원**:
+  - 모바일 앱의 '캡션 추가' 기능을 웹에서도 쓸 수 있도록, 인스타그램 스토리 업로드 요청(`configure_to_story`)의 `caption` 필드에 입력한 문구를 자동 주입합니다.
+  - 필요 시 **사진 하단에도 문구 직접 합성(Canvas)** 옵션을 켜서 이미지 하단에 깔끔한 캡션 바를 바로 넣어 업로드할 수도 있습니다.
 - **사이드 패널 사진 첨부**: 사진을 드래그&드롭하거나 선택하면 자동으로 모바일·회전 우회 모드를 켜고 인스타그램의 스토리 파일 입력에 바로 첨부(또는 다음 '내 스토리(+)' 클릭 시 자동 주입)합니다.
 
 ## 설치 및 업데이트 방법
