@@ -29,7 +29,20 @@
     }
     if (document.documentElement) {
       document.documentElement.dataset.igStoryFileArmed = '0';
+      document.documentElement.dataset.igStoryBlockFileDialog = '0';
     }
+  }
+
+  function armPendingFile(file) {
+    disarmFile();
+    pendingFile = file;
+    if (document.documentElement) {
+      document.documentElement.dataset.igStoryFileArmed = '1';
+    }
+    disarmTimer = setTimeout(() => {
+      disarmFile();
+      notifyPanel({ type: 'IG_INJECT_EVENT', status: 'expired' });
+    }, 120_000);
   }
 
   function dataUrlToFile(dataUrl, name, fallbackMime) {
@@ -69,6 +82,20 @@
     input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
   }
 
+  function isVisibleElement(el) {
+    if (!el || !el.isConnected) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function findClickableAncestor(el) {
+    if (!el) return null;
+    const clickable = el.closest(
+      'a, button, [role="button"], [role="menuitem"], [tabindex="0"]'
+    );
+    return clickable || el;
+  }
+
   function findExistingStoryFileInput() {
     const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
     if (inputs.length === 0) return null;
@@ -92,25 +119,150 @@
     return storyFormInput || null;
   }
 
-  function findStoryTriggerButton() {
-    const directLink = document.querySelector('a[href*="/create/story"]');
-    if (directLink) return directLink;
+  // Searches both element [aria-label] and inner <svg aria-label> / <svg><title>
+  function findClickableByLabels(patterns, filterFn = null) {
+    const matched = [];
+    const seen = new Set();
 
-    const candidates = document.querySelectorAll(
-      'button[aria-label], [role="button"][aria-label], a[aria-label]'
-    );
-    const patterns = [
+    const addIfMatch = (node, labelText) => {
+      const label = String(labelText || '').trim();
+      if (!label) return;
+      if (!patterns.some((re) => re.test(label))) return;
+      const target = findClickableAncestor(node);
+      if (!target || seen.has(target) || !isVisibleElement(target)) return;
+      if (filterFn && !filterFn(target, label)) return;
+      seen.add(target);
+      matched.push(target);
+    };
+
+    document.querySelectorAll('[aria-label]').forEach((el) => {
+      addIfMatch(el, el.getAttribute('aria-label'));
+    });
+
+    document.querySelectorAll('svg > title').forEach((titleEl) => {
+      addIfMatch(titleEl.parentElement, titleEl.textContent);
+    });
+
+    return matched;
+  }
+
+  function findDirectStoryTrigger() {
+    const directLink = document.querySelector('a[href*="/create/story"]');
+    if (directLink && isVisibleElement(directLink)) return directLink;
+
+    const storyPatterns = [
       /add to (your )?story/i,
       /create.*story/i,
+      /new story/i,
       /스토리\s*추가/,
       /스토리에\s*추가/,
       /새\s*스토리/,
+      /^카메라$/,
+      /^camera$/i,
     ];
 
+    const matches = findClickableByLabels(storyPatterns);
+    return matches[0] || null;
+  }
+
+  function findCreateMenuButtons() {
+    const createPatterns = [
+      /^새로운\s*게시물$/,
+      /^새\s*게시물$/,
+      /^만들기$/,
+      /^게시물\s*만들기$/,
+      /^new\s*post$/i,
+      /^create$/i,
+    ];
+
+    // Prefer buttons located in top header or bottom navigation bars
+    const matches = findClickableByLabels(createPatterns);
+    matches.sort((a, b) => {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      return ra.top - rb.top;
+    });
+    return matches;
+  }
+
+  function findNewlyAppearedStoryMenuItem(existingNodes) {
+    const storyItemPatterns = [
+      /^스토리$/,
+      /^스토리\s*추가$/,
+      /^새\s*스토리$/,
+      /^내\s*스토리$/,
+      /^story$/i,
+      /^add to story$/i,
+      /^new story$/i,
+    ];
+
+    const candidates = document.querySelectorAll(
+      '[role="menuitem"], [role="button"], a, button, [role="dialog"] span, [role="menu"] span'
+    );
+
     for (const el of candidates) {
-      const label = el.getAttribute('aria-label') || '';
-      if (patterns.some((re) => re.test(label))) {
-        return el;
+      if (!isVisibleElement(el)) continue;
+      const clickable = findClickableAncestor(el);
+      if (!clickable || !isVisibleElement(clickable)) continue;
+
+      const inOverlay = Boolean(
+        clickable.closest('[role="menu"], [role="dialog"], [role="listbox"]')
+      );
+      const isNew = !existingNodes.has(clickable) && !existingNodes.has(el);
+      if (!inOverlay && !isNew) continue;
+
+      const text = (clickable.innerText || clickable.textContent || '').trim();
+      const aria = (clickable.getAttribute('aria-label') || '').trim();
+      if (
+        storyItemPatterns.some((re) => re.test(text)) ||
+        storyItemPatterns.some((re) => re.test(aria))
+      ) {
+        return clickable;
+      }
+    }
+
+    return null;
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function tryOpenCreateMenuAndPickStory(file) {
+    const createButtons = findCreateMenuButtons();
+    if (createButtons.length === 0) return null;
+
+    for (const btn of createButtons) {
+      const snapshot = new Set(
+        document.querySelectorAll(
+          '[role="menuitem"], [role="button"], a, button, span'
+        )
+      );
+
+      // Guard against buttons that directly open a Feed Post file picker instead of a menu.
+      if (document.documentElement) {
+        document.documentElement.dataset.igStoryFileArmed = '0';
+        document.documentElement.dataset.igStoryBlockFileDialog = '1';
+      }
+
+      btn.click();
+
+      let storyItem = null;
+      for (let i = 0; i < 14; i += 1) {
+        await sleep(90);
+        storyItem = findNewlyAppearedStoryMenuItem(snapshot);
+        if (storyItem) break;
+      }
+
+      if (document.documentElement) {
+        document.documentElement.dataset.igStoryBlockFileDialog = '0';
+      }
+
+      if (storyItem) {
+        armPendingFile(file);
+        storyItem.click();
+        await sleep(450);
+        return pendingFile ? 'armed' : 'attached';
       }
     }
 
@@ -195,6 +347,7 @@
       sendResponse({
         ok: true,
         url: window.location.href,
+        pathname: window.location.pathname,
         mobileActive: isMobileActive(),
         profile: document.documentElement?.dataset?.igStoryMobileActive || null,
         rotatePromptDetected: hasRotatePrompt(),
@@ -224,48 +377,69 @@
     }
 
     if (msg.type === 'IG_INJECT_FILE') {
-      try {
+      (async () => {
         const file = dataUrlToFile(msg.dataUrl, msg.name, msg.mimeType);
 
-        // 1. Direct attach if a story file input already exists
+        // 1. Direct attach if a Story file input is already present (e.g. /create/story/)
         const existingInput = findExistingStoryFileInput();
         if (existingInput) {
           disarmFile();
           attachFileToInput(existingInput, file);
           sendResponse({ ok: true, status: 'attached', fileName: file.name });
-          return false;
+          return;
         }
 
-        // 2. Arm one-shot interception on HTMLInputElement.prototype.click
-        disarmFile();
-        pendingFile = file;
-        document.documentElement.dataset.igStoryFileArmed = '1';
-        disarmTimer = setTimeout(() => {
-          disarmFile();
-          notifyPanel({ type: 'IG_INJECT_EVENT', status: 'expired' });
-        }, 120_000);
-
-        // 3. Try auto-clicking an unambiguous Story-add button
-        const trigger = findStoryTriggerButton();
-        if (trigger) {
-          trigger.click();
-          setTimeout(() => {
-            if (pendingFile) {
-              sendResponse({ ok: true, status: 'armed', fileName: file.name });
-            } else {
-              sendResponse({ ok: true, status: 'attached', fileName: file.name });
-            }
-          }, 450);
-          return true;
+        // 2. Direct Story-add trigger button (when 0 stories are active or Camera icon exists)
+        const directTrigger = findDirectStoryTrigger();
+        if (directTrigger) {
+          armPendingFile(file);
+          directTrigger.click();
+          await sleep(450);
+          sendResponse({
+            ok: true,
+            status: pendingFile ? 'armed' : 'attached',
+            fileName: file.name,
+          });
+          return;
         }
 
+        // 3. When 1+ Story is already uploaded, open the '+' Create menu and pick '스토리/Story'
+        const menuResult = await tryOpenCreateMenuAndPickStory(file);
+        if (menuResult) {
+          sendResponse({ ok: true, status: menuResult, fileName: file.name });
+          return;
+        }
+
+        // 4. Not found on current view: ask Side Panel to navigate to / or /create/story/
+        const path = window.location.pathname || '/';
+        if (!msg.retried && path !== '/' && !path.startsWith('/create/story')) {
+          sendResponse({
+            ok: true,
+            status: 'need_home',
+            fileName: file.name,
+          });
+          return;
+        }
+        if (
+          (!msg.retried || msg.retried === 'home') &&
+          !path.startsWith('/create/story')
+        ) {
+          sendResponse({
+            ok: true,
+            status: 'try_create_story_url',
+            fileName: file.name,
+          });
+          return;
+        }
+
+        // 5. Fallback: keep file armed so user's next Story tap auto-attaches it
+        armPendingFile(file);
         sendResponse({ ok: true, status: 'armed', fileName: file.name });
-        return false;
-      } catch (err) {
+      })().catch((err) => {
         disarmFile();
         sendResponse({ ok: false, status: 'error', error: String(err) });
-        return false;
-      }
+      });
+      return true;
     }
 
     return false;

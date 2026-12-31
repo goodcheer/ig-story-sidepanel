@@ -389,15 +389,41 @@ async function injectSelectedFileToInstagram() {
     ? selectedFile.name.replace(/\.[^.]+$/, '') + '_caption.jpg'
     : selectedFile.name;
 
-  setStatus(`"${uploadName}"을(를) 인스타그램에 전달하는 중...`, 'info', false);
+  const payload = {
+    type: 'IG_INJECT_FILE',
+    name: uploadName,
+    mimeType: uploadMime,
+    dataUrl: uploadDataUrl,
+    retried: false,
+  };
+
+  setStatus(`"${uploadName}"을(를) 스토리 작성 화면으로 전달하는 중...`, 'info', false);
 
   try {
-    const res = await chrome.tabs.sendMessage(targetTabId, {
-      type: 'IG_INJECT_FILE',
-      name: uploadName,
-      mimeType: uploadMime,
-      dataUrl: uploadDataUrl,
-    });
+    let res = await chrome.tabs.sendMessage(targetTabId, payload);
+
+    // If the user is on a subpage (e.g. viewing an existing story), auto-navigate to home (/)
+    if (res?.status === 'need_home') {
+      setStatus('인스타그램 홈으로 이동해 스토리 작성 화면을 여는 중...', 'info', false);
+      await chrome.tabs.update(targetTabId, { url: 'https://www.instagram.com/' });
+      await waitForTabComplete(targetTabId);
+      await waitForBridgeReady(targetTabId);
+      await syncCaptionToTab(targetTabId);
+      res = await chrome.tabs.sendMessage(targetTabId, { ...payload, retried: 'home' });
+    }
+
+    // If the '+' menu or story button is hidden (e.g. after already posting 1 story),
+    // automatically navigate directly to https://www.instagram.com/create/story/
+    if (res?.status === 'try_create_story_url') {
+      setStatus('스토리 작성 페이지(/create/story/)로 자동 이동하는 중...', 'info', false);
+      await chrome.tabs.update(targetTabId, {
+        url: 'https://www.instagram.com/create/story/',
+      });
+      await waitForTabComplete(targetTabId);
+      await waitForBridgeReady(targetTabId);
+      await syncCaptionToTab(targetTabId);
+      res = await chrome.tabs.sendMessage(targetTabId, { ...payload, retried: true });
+    }
 
     const captionNote =
       chkApiCaption.checked && getCaptionText()
@@ -412,7 +438,7 @@ async function injectSelectedFileToInstagram() {
       );
     } else if (res?.status === 'armed') {
       setStatus(
-        `"${uploadName}" 준비 완료${captionNote} → 인스타그램에서 '내 스토리(+)'를 누르면 자동 첨부됩니다.`,
+        `"${uploadName}" 준비 완료${captionNote} → 인스타그램에서 '만들기(+) → 스토리' 또는 '내 스토리'를 누르면 자동 첨부됩니다.`,
         'info',
         true
       );

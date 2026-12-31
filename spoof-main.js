@@ -284,9 +284,13 @@
   const origInputClick = HTMLInputElement.prototype.click;
   HTMLInputElement.prototype.click = function patchedInputClick(...args) {
     try {
-      const armed = document.documentElement?.dataset?.igStoryFileArmed === '1';
-      if (armed && this.type === 'file') {
-        document.documentElement.dataset.igStoryFileArmed = '0';
+      const ds = document.documentElement?.dataset;
+      if (ds?.igStoryBlockFileDialog === '1' && this.type === 'file') {
+        ds.igStoryBlockFileDialog = '0';
+        return;
+      }
+      if (ds?.igStoryFileArmed === '1' && this.type === 'file') {
+        ds.igStoryFileArmed = '0';
         this.setAttribute('data-ig-story-target', '1');
         if (!this.isConnected && document.body) {
           this.style.display = 'none';
