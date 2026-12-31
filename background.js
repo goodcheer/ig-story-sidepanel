@@ -254,10 +254,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           : await getDefaultProfile();
       await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: profile });
 
+      const panelWidth = Number(message.sidePanelWidth) || 400;
+      const targetWidth = Math.max(780, Math.min(1080, panelWidth + 460));
+
       const win = await chrome.windows.create({
         url: 'about:blank',
-        type: 'popup',
-        width: 430,
+        type: 'normal',
+        width: targetWidth,
         height: 880,
         focused: true,
       });
@@ -268,26 +271,103 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           url: `https://www.instagram.com/#__ig_mobile_story__:${profile}`,
         });
       }
-      sendResponse({ ok: true, tabId, profile });
+      sendResponse({ ok: true, tabId, windowId: win?.id, profile });
     })().catch((error) => sendResponse({ ok: false, error: String(error) }));
     return true;
   }
 
-  if (message.type === 'CONVERT_TAB_TO_PORTRAIT_WINDOW') {
+  if (message.type === 'RESIZE_FOR_MOBILE_SIDEPANEL') {
     (async () => {
-      const { tabId } = message;
-      if (typeof tabId !== 'number') {
-        sendResponse({ ok: false, error: '유효한 탭 ID가 없습니다.' });
+      const { windowId, sidePanelWidth } = message;
+      const win =
+        typeof windowId === 'number'
+          ? await chrome.windows.get(windowId)
+          : await chrome.windows.getLastFocused();
+
+      if (!win || typeof win.id !== 'number') {
+        sendResponse({ ok: false, error: '현재 브라우저 창을 찾을 수 없습니다.' });
         return;
       }
-      await chrome.windows.create({
-        tabId,
-        type: 'popup',
-        width: 430,
-        height: 880,
-        focused: true,
+
+      const { savedWindowBounds = {} } = await chrome.storage.session.get('savedWindowBounds');
+      const key = String(win.id);
+      if (!savedWindowBounds[key]) {
+        savedWindowBounds[key] = {
+          state: win.state,
+          left: win.left,
+          top: win.top,
+          width: win.width,
+          height: win.height,
+        };
+        await chrome.storage.session.set({ savedWindowBounds });
+      }
+
+      const panelW = Number(sidePanelWidth) || 400;
+      // Keep tab viewport ~450px (< 768px for IG mobile header '+' and portrait) while Side Panel stays open.
+      const targetWidth = Math.max(760, Math.min(1080, Math.round(panelW + 460)));
+      const targetHeight = Math.max(820, Math.min(win.height || 880, 960));
+
+      if (win.state === 'maximized' || win.state === 'fullscreen') {
+        await chrome.windows.update(win.id, { state: 'normal' });
+      }
+      await chrome.windows.update(win.id, {
+        width: targetWidth,
+        height: targetHeight,
       });
-      sendResponse({ ok: true, tabId });
+
+      sendResponse({ ok: true, windowId: win.id, width: targetWidth, height: targetHeight, canRestore: true });
+    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message.type === 'RESTORE_WINDOW_BOUNDS') {
+    (async () => {
+      const { windowId } = message;
+      const win =
+        typeof windowId === 'number'
+          ? await chrome.windows.get(windowId)
+          : await chrome.windows.getLastFocused();
+
+      if (!win || typeof win.id !== 'number') {
+        sendResponse({ ok: false, error: '복구할 창을 찾을 수 없습니다.' });
+        return;
+      }
+
+      const { savedWindowBounds = {} } = await chrome.storage.session.get('savedWindowBounds');
+      const key = String(win.id);
+      const saved = savedWindowBounds[key];
+      if (!saved) {
+        sendResponse({ ok: true, restored: false });
+        return;
+      }
+
+      if (saved.state === 'maximized' || saved.state === 'fullscreen') {
+        await chrome.windows.update(win.id, { state: saved.state });
+      } else {
+        await chrome.windows.update(win.id, {
+          state: 'normal',
+          left: saved.left,
+          top: saved.top,
+          width: saved.width,
+          height: saved.height,
+        });
+      }
+
+      delete savedWindowBounds[key];
+      await chrome.storage.session.set({ savedWindowBounds });
+      sendResponse({ ok: true, restored: true });
+    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message.type === 'GET_WINDOW_RESIZE_STATE') {
+    (async () => {
+      const { windowId } = message;
+      const { savedWindowBounds = {} } = await chrome.storage.session.get('savedWindowBounds');
+      sendResponse({
+        ok: true,
+        canRestore: typeof windowId === 'number' && Boolean(savedWindowBounds[String(windowId)]),
+      });
     })().catch((error) => sendResponse({ ok: false, error: String(error) }));
     return true;
   }

@@ -171,12 +171,42 @@
       /^새\s*게시물$/,
       /^만들기$/,
       /^게시물\s*만들기$/,
+      /^추가$/,
       /^new\s*post$/i,
       /^create$/i,
     ];
 
-    // Prefer buttons located in top header or bottom navigation bars
     const matches = findClickableByLabels(createPatterns);
+
+    // Fallback for Instagram mobile top header: the '+' icon sits directly to the left of the
+    // Notifications ('알림' / 'Notifications') heart icon in the top bar (top < 90px).
+    const heartBtns = findClickableByLabels([/^알림$/, /^notifications$/i], (el) => {
+      return el.getBoundingClientRect().top < 90;
+    });
+    if (heartBtns.length > 0) {
+      const heartRect = heartBtns[0].getBoundingClientRect();
+      const topButtons = Array.from(
+        document.querySelectorAll('a, button, [role="button"], [tabindex="0"]')
+      ).filter((el) => {
+        if (!isVisibleElement(el) || el === heartBtns[0]) return false;
+        if (!el.querySelector('svg')) return false;
+        const r = el.getBoundingClientRect();
+        return (
+          r.top < 90 &&
+          r.height <= 64 &&
+          r.width <= 64 &&
+          r.right <= heartRect.left + 8 &&
+          heartRect.left - r.right < 80
+        );
+      });
+      topButtons.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+      for (const btn of topButtons) {
+        if (!matches.includes(btn)) {
+          matches.push(btn);
+        }
+      }
+    }
+
     matches.sort((a, b) => {
       const ra = a.getBoundingClientRect();
       const rb = b.getBoundingClientRect();
@@ -197,7 +227,7 @@
     ];
 
     const candidates = document.querySelectorAll(
-      '[role="menuitem"], [role="button"], a, button, [role="dialog"] span, [role="menu"] span'
+      '[role="menuitem"], [role="button"], a, button, [role="dialog"] span, [role="menu"] span, div[tabindex="0"]'
     );
 
     for (const el of candidates) {
@@ -211,11 +241,12 @@
       const isNew = !existingNodes.has(clickable) && !existingNodes.has(el);
       if (!inOverlay && !isNew) continue;
 
-      const text = (clickable.innerText || clickable.textContent || '').trim();
+      const text = (clickable.innerText || clickable.textContent || '').replace(/\s+/g, ' ').trim();
       const aria = (clickable.getAttribute('aria-label') || '').trim();
       if (
         storyItemPatterns.some((re) => re.test(text)) ||
-        storyItemPatterns.some((re) => re.test(aria))
+        storyItemPatterns.some((re) => re.test(aria)) ||
+        (isNew && text.includes('스토리') && text.length <= 12 && !/읽음|확인|보기/.test(text))
       ) {
         return clickable;
       }
@@ -410,7 +441,19 @@
           return;
         }
 
-        // 4. Not found on current view: ask Side Panel to navigate to / or /create/story/
+        // 4. If tab viewport is >= 768px wide, Instagram hides the mobile top '+' header.
+        //    Ask Side Panel to resize the current normal window to mobile width while keeping Side Panel open.
+        if (!msg.resized && window.innerWidth >= 768) {
+          sendResponse({
+            ok: true,
+            status: 'need_mobile_width',
+            fileName: file.name,
+            viewportWidth: window.innerWidth,
+          });
+          return;
+        }
+
+        // 5. Not found on current view: ask Side Panel to navigate to / or /create/story/
         const path = window.location.pathname || '/';
         if (!msg.retried && path !== '/' && !path.startsWith('/create/story')) {
           sendResponse({
