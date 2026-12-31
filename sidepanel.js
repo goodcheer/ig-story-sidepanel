@@ -1,7 +1,5 @@
 const statusDot = document.getElementById('status-dot');
 const tabStatusText = document.getElementById('tab-status-text');
-const rotateAlert = document.getElementById('rotate-alert');
-const btnFixRotate = document.getElementById('btn-fix-rotate');
 
 const fileInput = document.getElementById('file-input');
 const dropzone = document.getElementById('dropzone');
@@ -21,15 +19,14 @@ const uploadStatus = document.getElementById('upload-status');
 
 const profAndroidBtn = document.getElementById('prof-android');
 const profIosBtn = document.getElementById('prof-ios');
-const btnToggleMobile = document.getElementById('btn-toggle-mobile');
-const btnOpenIg = document.getElementById('btn-open-ig');
-const btnPortraitWindow = document.getElementById('btn-portrait-window');
+const btnOpenCompanion = document.getElementById('btn-open-companion');
+const btnCloseCompanion = document.getElementById('btn-close-companion');
+const btnResetDesktopTab = document.getElementById('btn-reset-desktop-tab');
 
 let activeTabId = null;
 let activeWindowId = null;
-let canRestoreWindow = false;
-let isInstagramTab = false;
-let mobileEnabled = false;
+let activeTabMobile = false;
+let companion = null; // { tabId, windowId, profile } | null
 let currentProfile = 'android';
 let selectedFile = null;
 let selectedOriginalDataUrl = null;
@@ -56,35 +53,24 @@ function renderProfileButtons(profile) {
   profIosBtn.classList.toggle('active', currentProfile === 'ios');
 }
 
-function renderTabUI(pageInfo = null) {
-  btnPortraitWindow.textContent = canRestoreWindow
-    ? '창 크기 원래대로'
-    : '모바일 너비 맞추기';
-
-  if (!isInstagramTab) {
-    statusDot.className = 'status-dot';
-    tabStatusText.textContent = '현재 탭이 Instagram이 아닙니다';
-    btnToggleMobile.textContent = '모바일 모드로 Instagram 열기';
-    btnToggleMobile.classList.remove('active-on');
-    rotateAlert.classList.add('hidden');
-    return;
-  }
-
-  if (mobileEnabled) {
+function renderUI() {
+  if (companion) {
     statusDot.className = 'status-dot mobile';
-    tabStatusText.textContent = `Instagram 모바일·세로 모드 ON (${
+    tabStatusText.textContent = `모바일 세로 창 연결됨 (430×880 · ${
       currentProfile === 'ios' ? 'iPhone' : 'Android'
     })`;
-    btnToggleMobile.textContent = '데스크톱 모드로 복귀 (OFF)';
-    btnToggleMobile.classList.add('active-on');
+    btnOpenCompanion.textContent = '모바일 세로 창 앞으로 가져오기';
+    btnOpenCompanion.classList.add('active-on');
+    btnCloseCompanion.disabled = false;
   } else {
     statusDot.className = 'status-dot desktop';
-    tabStatusText.textContent = 'Instagram 데스크톱 모드 (우회 꺼짐)';
-    btnToggleMobile.textContent = '현재 탭 모바일·회전 우회 켜기 (ON)';
-    btnToggleMobile.classList.remove('active-on');
+    tabStatusText.textContent = '대기 중 · 사진 업로드 시 모바일 창 자동 실행';
+    btnOpenCompanion.textContent = '모바일 세로 창 열기 (430×880)';
+    btnOpenCompanion.classList.remove('active-on');
+    btnCloseCompanion.disabled = true;
   }
 
-  rotateAlert.classList.toggle('hidden', !pageInfo?.rotatePromptDetected);
+  btnResetDesktopTab.classList.toggle('hidden', !activeTabMobile);
 }
 
 async function getActiveTab() {
@@ -92,7 +78,7 @@ async function getActiveTab() {
   return tabs[0] || null;
 }
 
-async function syncCaptionToTab(tabId = activeTabId) {
+async function syncCaptionToTab(tabId) {
   if (typeof tabId !== 'number') return false;
   const text = chkApiCaption.checked ? getCaptionText() : '';
   try {
@@ -106,49 +92,32 @@ async function syncCaptionToTab(tabId = activeTabId) {
   }
 }
 
-async function refreshTabState() {
+async function refreshStatus() {
   const tab = await getActiveTab();
   activeTabId = typeof tab?.id === 'number' ? tab.id : null;
   activeWindowId = typeof tab?.windowId === 'number' ? tab.windowId : null;
-  // host_permissions only exposes tab.url for https://*.instagram.com/*
-  isInstagramTab = Boolean(tab?.url && /^https:\/\/([^/]+\.)?instagram\.com\//i.test(tab.url));
 
-  const [state, winState] = await Promise.all([
-    chrome.runtime.sendMessage({
-      type: 'GET_TAB_STATE',
-      tabId: activeTabId,
-    }),
-    chrome.runtime.sendMessage({
-      type: 'GET_WINDOW_RESIZE_STATE',
-      windowId: activeWindowId,
-    }),
-  ]);
+  const state = await chrome.runtime.sendMessage({
+    type: 'GET_STATUS',
+    tabId: activeTabId,
+  });
 
   if (state?.ok) {
-    mobileEnabled = Boolean(state.enabled);
-    renderProfileButtons(state.profile);
-  } else {
-    mobileEnabled = false;
-  }
-  canRestoreWindow = Boolean(winState?.canRestore);
+    companion = state.companion || null;
+    activeTabMobile = Boolean(
+      state.activeTabMobile && (!companion || companion.tabId !== activeTabId)
+    );
+    renderProfileButtons(companion?.profile || state.defaultProfile);
 
-  let pageInfo = null;
-  if (isInstagramTab && activeTabId !== null) {
-    try {
-      pageInfo = await chrome.tabs.sendMessage(activeTabId, { type: 'IG_PING' });
-      if (pageInfo?.mobileActive) {
-        mobileEnabled = true;
-      }
-      // Keep caption synchronized with the active Instagram tab
-      if (chkApiCaption.checked && getCaptionText()) {
-        await syncCaptionToTab(activeTabId);
-      }
-    } catch (_) {
-      // Content script may still be loading
+    if (companion && chkApiCaption.checked && getCaptionText()) {
+      await syncCaptionToTab(companion.tabId);
     }
+  } else {
+    companion = null;
+    activeTabMobile = false;
   }
 
-  renderTabUI(pageInfo);
+  renderUI();
 }
 
 function waitForTabComplete(tabId, timeoutMs = 15000) {
@@ -171,13 +140,13 @@ function waitForTabComplete(tabId, timeoutMs = 15000) {
   });
 }
 
-async function waitForBridgeReady(tabId, attempts = 12) {
+async function waitForBridgeReady(tabId, attempts = 16) {
   for (let i = 0; i < attempts; i += 1) {
     try {
       const pong = await chrome.tabs.sendMessage(tabId, { type: 'IG_PING' });
       if (pong?.ok) return pong;
     } catch (_) {
-      // Wait and retry
+      // Wait and retry while page initializes
     }
     await new Promise((r) => setTimeout(r, 350));
   }
@@ -273,11 +242,7 @@ function renderCompositedDataUrl() {
   const boxW = Math.min(w - Math.round(w * 0.08), Math.round(widestLine + padX * 2));
   const boxH = lines.length * lineHeight + padY * 2;
   const boxX = Math.round((w - boxW) / 2);
-  // Place comfortably in the lower safe zone above Instagram's Story bottom action bar
-  const boxY = Math.max(
-    Math.round(h * 0.1),
-    Math.round(h * 0.84 - boxH)
-  );
+  const boxY = Math.max(Math.round(h * 0.1), Math.round(h * 0.84 - boxH));
 
   ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
   drawRoundedRect(ctx, boxX, boxY, boxW, boxH, Math.round(fontSize * 0.48));
@@ -318,7 +283,6 @@ async function handleSelectedFile(file) {
     try {
       selectedImageEl = await loadImageElement(selectedOriginalDataUrl);
     } catch (_) {
-      // HEIC may not decode in Canvas; still allow direct file upload without burn-in
       selectedImageEl = null;
     }
 
@@ -337,64 +301,56 @@ async function handleSelectedFile(file) {
     btnClearPhoto.classList.remove('hidden');
     btnUpload.disabled = false;
 
-    await injectSelectedFileToInstagram();
+    await uploadSelectedFileToCompanion();
   } catch (err) {
     setStatus(`파일을 읽지 못했습니다: ${String(err)}`, 'error', false);
   }
 }
 
-async function injectSelectedFileToInstagram() {
+async function uploadSelectedFileToCompanion() {
   if (!selectedFile || !selectedOriginalDataUrl) return;
 
-  await refreshTabState();
+  await refreshStatus();
 
-  let targetTabId = activeTabId;
+  setStatus('모바일 세로 창(430×880)을 준비하는 중...', 'info', false);
 
-  // 1. If not currently on instagram.com, open a mobile Instagram tab automatically.
-  if (!isInstagramTab || targetTabId === null) {
-    setStatus('모바일 모드로 Instagram 탭을 여는 중...', 'info', false);
-    const opened = await chrome.runtime.sendMessage({
-      type: 'OPEN_MOBILE_INSTAGRAM_TAB',
-      profile: currentProfile,
-    });
-    if (!opened?.ok || typeof opened.tabId !== 'number') {
-      setStatus(`Instagram 탭 열기 실패: ${opened?.error || ''}`, 'error', false);
-      return;
-    }
-    targetTabId = opened.tabId;
-    await waitForTabComplete(targetTabId);
-  } else if (!mobileEnabled) {
-    // 2. If on desktop Instagram, enable mobile & orientation spoofing first and reload.
-    setStatus('모바일·화면 회전 우회 모드를 켜고 새로고침하는 중...', 'info', false);
-    const enabled = await chrome.runtime.sendMessage({
-      type: 'ENABLE_MOBILE_TAB',
-      tabId: targetTabId,
-      profile: currentProfile,
-      reload: true,
-    });
-    if (!enabled?.ok) {
-      setStatus(`모바일 모드 전환 실패: ${enabled?.error || ''}`, 'error', false);
-      return;
-    }
-    await waitForTabComplete(targetTabId);
+  const ensured = await chrome.runtime.sendMessage({
+    type: 'ENSURE_COMPANION_WINDOW',
+    profile: currentProfile,
+    anchorWindowId: activeWindowId,
+    focus: true,
+  });
+
+  if (!ensured?.ok || typeof ensured.tabId !== 'number') {
+    setStatus(`모바일 창 실행 실패: ${ensured?.error || ''}`, 'error', false);
+    return;
   }
 
-  const pong = await waitForBridgeReady(targetTabId);
-  await refreshTabState();
+  companion = {
+    tabId: ensured.tabId,
+    windowId: ensured.windowId,
+    profile: ensured.profile,
+  };
+  renderUI();
 
+  if (ensured.created) {
+    await waitForTabComplete(companion.tabId);
+  }
+
+  const pong = await waitForBridgeReady(companion.tabId);
   if (!pong) {
     setStatus(
-      '인스타그램 페이지 준비가 늦어지고 있습니다. 페이지 로드 후 다시 "사진 첨부"를 눌러 주세요.',
+      '모바일 인스타그램 창이 로드 중입니다. 화면이 뜬 뒤 아래 "모바일 창에 사진 첨부"를 한 번 더 눌러 주세요.',
       'error',
       false
     );
     return;
   }
 
-  // Always sync API caption right before attaching the photo.
-  await syncCaptionToTab(targetTabId);
+  await syncCaptionToTab(companion.tabId);
 
-  const shouldBurn = chkBurnCaption.checked && Boolean(getCaptionText()) && Boolean(selectedImageEl);
+  const shouldBurn =
+    chkBurnCaption.checked && Boolean(getCaptionText()) && Boolean(selectedImageEl);
   const uploadDataUrl = shouldBurn ? renderCompositedDataUrl() : selectedOriginalDataUrl;
   const uploadMime = shouldBurn ? 'image/jpeg' : selectedFile.type || 'image/jpeg';
   const uploadName = shouldBurn
@@ -407,81 +363,48 @@ async function injectSelectedFileToInstagram() {
     mimeType: uploadMime,
     dataUrl: uploadDataUrl,
     retried: false,
-    resized: false,
+    resized: true, // Companion window is already 430x880 portrait (< 768px)
   };
 
-  setStatus(`"${uploadName}"을(를) 스토리 작성 화면으로 전달하는 중...`, 'info', false);
+  setStatus(`"${uploadName}"을(를) 모바일 창 스토리 화면으로 전달하는 중...`, 'info', false);
 
   try {
-    let res = await chrome.tabs.sendMessage(targetTabId, payload);
+    let res = await chrome.tabs.sendMessage(companion.tabId, payload);
 
-    // If tab viewport is >= 768px wide, Instagram hides the mobile '+' header.
-    // Resize the current normal window to mobile width while keeping the Side Panel open!
-    if (res?.status === 'need_mobile_width') {
-      setStatus(
-        '사이드 패널을 유지한 채 모바일 너비로 조정해 + → 스토리 버튼을 여는 중...',
-        'info',
-        false
-      );
-      const resized = await chrome.runtime.sendMessage({
-        type: 'RESIZE_FOR_MOBILE_SIDEPANEL',
-        windowId: activeWindowId,
-        sidePanelWidth: window.innerWidth,
-      });
-      if (resized?.ok) {
-        canRestoreWindow = true;
-        renderTabUI();
-        // Wait for Instagram's responsive layout to render the mobile top '+' header
-        await new Promise((r) => setTimeout(r, 650));
-        await syncCaptionToTab(targetTabId);
-        res = await chrome.tabs.sendMessage(targetTabId, { ...payload, resized: true });
-      }
-    }
-
-    // If the user is on a subpage (e.g. viewing an existing story), auto-navigate to home (/)
     if (res?.status === 'need_home') {
-      setStatus('인스타그램 홈으로 이동해 스토리 작성 화면을 여는 중...', 'info', false);
-      await chrome.tabs.update(targetTabId, { url: 'https://www.instagram.com/' });
-      await waitForTabComplete(targetTabId);
-      await waitForBridgeReady(targetTabId);
-      await syncCaptionToTab(targetTabId);
-      res = await chrome.tabs.sendMessage(targetTabId, {
-        ...payload,
-        retried: 'home',
-        resized: true,
-      });
+      setStatus('모바일 창을 인스타 홈으로 이동해 + → 스토리 메뉴를 여는 중...', 'info', false);
+      await chrome.tabs.update(companion.tabId, { url: 'https://www.instagram.com/' });
+      await waitForTabComplete(companion.tabId);
+      await waitForBridgeReady(companion.tabId);
+      await syncCaptionToTab(companion.tabId);
+      res = await chrome.tabs.sendMessage(companion.tabId, { ...payload, retried: 'home' });
     }
 
-    // If the '+' menu or story button is hidden, try /create/story/ directly
     if (res?.status === 'try_create_story_url') {
-      setStatus('스토리 작성 페이지(/create/story/)로 자동 이동하는 중...', 'info', false);
-      await chrome.tabs.update(targetTabId, {
+      setStatus('모바일 창을 /create/story/로 이동하는 중...', 'info', false);
+      await chrome.tabs.update(companion.tabId, {
         url: 'https://www.instagram.com/create/story/',
       });
-      await waitForTabComplete(targetTabId);
-      await waitForBridgeReady(targetTabId);
-      await syncCaptionToTab(targetTabId);
-      res = await chrome.tabs.sendMessage(targetTabId, {
-        ...payload,
-        retried: true,
-        resized: true,
-      });
+      await waitForTabComplete(companion.tabId);
+      await waitForBridgeReady(companion.tabId);
+      await syncCaptionToTab(companion.tabId);
+      res = await chrome.tabs.sendMessage(companion.tabId, { ...payload, retried: true });
     }
 
+    await chrome.runtime.sendMessage({ type: 'FOCUS_COMPANION_WINDOW' }).catch(() => {});
+
     const captionNote =
-      chkApiCaption.checked && getCaptionText()
-        ? ' (캡션 자동 전송 대기 중)'
-        : '';
+      chkApiCaption.checked && getCaptionText() ? ' (캡션 자동 전송 대기 중)' : '';
 
     if (res?.status === 'attached') {
       setStatus(
-        `"${uploadName}" 첨부 완료!${captionNote} 인스타그램에서 '내 스토리에 추가'를 누르세요.`,
+        `"${uploadName}" 첨부 완료!${captionNote} 모바일 창에서 '내 스토리에 추가'를 누르세요.`,
         'success',
         false
       );
     } else if (res?.status === 'armed') {
       setStatus(
-        `"${uploadName}" 준비 완료${captionNote} → 왼쪽 상단 '+ → 스토리'를 누르면 자동 첨부됩니다.`,
+        `"${uploadName}" 준비 완료${captionNote} → 모바일 창 상단 '+ → 스토리'를 누르면 자동 첨부됩니다.`,
         'info',
         true
       );
@@ -489,7 +412,7 @@ async function injectSelectedFileToInstagram() {
       setStatus(`첨부 실패: ${res?.error || '알 수 없는 오류'}`, 'error', false);
     }
   } catch (err) {
-    setStatus(`인스타그램 탭 연결 오류: ${String(err)}`, 'error', false);
+    setStatus(`모바일 창 연결 오류: ${String(err)}`, 'error', false);
   }
 }
 
@@ -501,11 +424,11 @@ captionInput.addEventListener('input', () => {
   if (captionSyncTimer) clearTimeout(captionSyncTimer);
   captionSyncTimer = setTimeout(async () => {
     captionSyncTimer = null;
-    if (!isInstagramTab || activeTabId === null) return;
-    const ok = await syncCaptionToTab(activeTabId);
+    if (!companion) return;
+    const ok = await syncCaptionToTab(companion.tabId);
     if (ok && chkApiCaption.checked && getCaptionText()) {
       setStatus(
-        '스토리 캡션이 동기화되었습니다. 인스타그램에서 스토리를 올리면 함께 전송됩니다.',
+        '스토리 캡션이 모바일 창과 동기화되었습니다. 스토리를 올리면 함께 전송됩니다.',
         'info',
         false
       );
@@ -514,8 +437,8 @@ captionInput.addEventListener('input', () => {
 });
 
 chkApiCaption.addEventListener('change', async () => {
-  if (isInstagramTab && activeTabId !== null) {
-    await syncCaptionToTab(activeTabId);
+  if (companion) {
+    await syncCaptionToTab(companion.tabId);
   }
 });
 
@@ -523,7 +446,7 @@ chkBurnCaption.addEventListener('change', () => {
   updateLivePreview();
   if (selectedFile && chkBurnCaption.checked && getCaptionText()) {
     setStatus(
-      '사진 하단 문구가 미리보기에 반영되었습니다. "현재 인스타 탭에 사진 첨부"를 눌러 적용하세요.',
+      '사진 하단 문구가 미리보기에 반영되었습니다. "모바일 창에 사진 첨부"를 눌러 적용하세요.',
       'info',
       false
     );
@@ -580,153 +503,93 @@ btnClearPhoto.addEventListener('click', async () => {
   btnClearPhoto.classList.add('hidden');
   btnUpload.disabled = true;
 
-  if (isInstagramTab && activeTabId !== null) {
-    chrome.tabs.sendMessage(activeTabId, { type: 'IG_DISARM_FILE' }).catch(() => {});
+  if (companion) {
+    chrome.tabs.sendMessage(companion.tabId, { type: 'IG_DISARM_FILE' }).catch(() => {});
   }
   setStatus(
-    '사진과 캡션을 입력하면 모바일·회전 우회를 적용하고 스토리 업로드를 준비합니다.',
+    '사진을 선택하면 전용 모바일 세로 창(430×880)이 열리고 스토리 작성 화면에 자동 첨부됩니다.',
     '',
     false
   );
 });
 
 btnUpload.addEventListener('click', () => {
-  injectSelectedFileToInstagram();
+  uploadSelectedFileToCompanion();
 });
 
 btnCancelArmed.addEventListener('click', async () => {
-  if (isInstagramTab && activeTabId !== null) {
-    chrome.tabs.sendMessage(activeTabId, { type: 'IG_DISARM_FILE' }).catch(() => {});
+  if (companion) {
+    chrome.tabs.sendMessage(companion.tabId, { type: 'IG_DISARM_FILE' }).catch(() => {});
   }
   setStatus('자동 첨부 대기를 취소했습니다.', '', false);
 });
 
 async function switchProfile(nextProfile) {
   renderProfileButtons(nextProfile);
-  if (isInstagramTab && mobileEnabled && activeTabId !== null) {
+  const res = await chrome.runtime.sendMessage({
+    type: 'SET_DEFAULT_PROFILE',
+    profile: nextProfile,
+  });
+  if (res?.ok && res.reloadedCompanion) {
     setStatus(
-      `${nextProfile === 'ios' ? 'iPhone' : 'Android'} 모드로 전환하고 새로고침하는 중...`,
-      'info',
+      `모바일 창을 ${nextProfile === 'ios' ? 'iPhone' : 'Android'} 모드로 전환했습니다.`,
+      'success',
       false
     );
-    await chrome.runtime.sendMessage({
-      type: 'ENABLE_MOBILE_TAB',
-      tabId: activeTabId,
-      profile: nextProfile,
-      reload: true,
-    });
-    await waitForTabComplete(activeTabId);
-    await refreshTabState();
-    setStatus(`${nextProfile === 'ios' ? 'iPhone' : 'Android'} 모드가 적용되었습니다.`, 'success', false);
   }
+  await refreshStatus();
 }
 
 profAndroidBtn.addEventListener('click', () => switchProfile('android'));
 profIosBtn.addEventListener('click', () => switchProfile('ios'));
 
-btnToggleMobile.addEventListener('click', async () => {
-  if (!isInstagramTab || activeTabId === null) {
-    await chrome.runtime.sendMessage({
-      type: 'OPEN_MOBILE_INSTAGRAM_TAB',
-      profile: currentProfile,
-    });
-    setTimeout(refreshTabState, 600);
-    return;
-  }
-
-  if (mobileEnabled) {
-    await chrome.runtime.sendMessage({
-      type: 'DISABLE_MOBILE_TAB',
-      tabId: activeTabId,
-      reload: true,
-    });
-    setStatus('데스크톱 모드로 복귀했습니다.', '', false);
-  } else {
-    await chrome.runtime.sendMessage({
-      type: 'ENABLE_MOBILE_TAB',
-      tabId: activeTabId,
-      profile: currentProfile,
-      reload: true,
-    });
-    setStatus('모바일·화면 회전 우회 모드를 적용했습니다.', 'success', false);
-  }
-  setTimeout(refreshTabState, 800);
-});
-
-btnOpenIg.addEventListener('click', async () => {
-  await chrome.runtime.sendMessage({
-    type: 'OPEN_MOBILE_INSTAGRAM_TAB',
-    profile: currentProfile,
-  });
-  setTimeout(refreshTabState, 600);
-});
-
-async function resizeForMobileKeepingSidePanel() {
-  let realTabWidth = null;
-  if (isInstagramTab && activeTabId !== null) {
-    if (!mobileEnabled) {
-      await chrome.runtime.sendMessage({
-        type: 'ENABLE_MOBILE_TAB',
-        tabId: activeTabId,
-        profile: currentProfile,
-        reload: false,
-      });
-    }
-    try {
-      const pong = await chrome.tabs.sendMessage(activeTabId, { type: 'IG_PING' });
-      if (typeof pong?.viewport?.width === 'number') {
-        realTabWidth = pong.viewport.width;
-      }
-    } catch (_) {
-      // Fall back to default calculation
-    }
-  }
+btnOpenCompanion.addEventListener('click', async () => {
   const res = await chrome.runtime.sendMessage({
-    type: 'RESIZE_FOR_MOBILE_SIDEPANEL',
-    windowId: activeWindowId,
-    sidePanelWidth: window.innerWidth,
-    realTabWidth,
+    type: 'ENSURE_COMPANION_WINDOW',
+    profile: currentProfile,
+    anchorWindowId: activeWindowId,
+    focus: true,
   });
   if (res?.ok) {
-    canRestoreWindow = true;
-    renderTabUI();
+    companion = { tabId: res.tabId, windowId: res.windowId, profile: res.profile };
+    renderUI();
     setStatus(
-      `모바일 너비(창 ${res.width}px)로 조정했습니다. 상단 + → 스토리 메뉴를 확인해 주세요.`,
+      res.created
+        ? '전용 모바일 세로 창(430×880)을 열었습니다. 사이드 패널에서 사진을 올리면 자동 첨부됩니다.'
+        : '열려 있는 모바일 세로 창을 앞으로 가져왔습니다.',
       'success',
       false
     );
   }
-}
+});
 
-async function toggleWindowMobileWidth() {
-  if (canRestoreWindow) {
-    const res = await chrome.runtime.sendMessage({
-      type: 'RESTORE_WINDOW_BOUNDS',
-      windowId: activeWindowId,
-    });
-    if (res?.ok) {
-      canRestoreWindow = false;
-      renderTabUI();
-      setStatus('브라우저 창 크기를 원래대로 복구했습니다.', '', false);
-    }
-    return;
-  }
-  await resizeForMobileKeepingSidePanel();
-}
+btnCloseCompanion.addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'CLOSE_COMPANION_WINDOW' });
+  companion = null;
+  renderUI();
+  setStatus('모바일 세로 창을 닫았습니다.', '', false);
+});
 
-btnPortraitWindow.addEventListener('click', toggleWindowMobileWidth);
-btnFixRotate.addEventListener('click', resizeForMobileKeepingSidePanel);
+btnResetDesktopTab.addEventListener('click', async () => {
+  if (activeTabId === null) return;
+  await chrome.runtime.sendMessage({
+    type: 'DISABLE_MOBILE_TAB',
+    tabId: activeTabId,
+    reload: true,
+  });
+  activeTabMobile = false;
+  renderUI();
+  setStatus('메인 창의 인스타그램 탭을 데스크톱 모드로 복구했습니다.', '', false);
+});
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (!msg || typeof msg.type !== 'string') return;
   if (msg.type === 'IG_INJECT_EVENT') {
     if (msg.status === 'attached') {
       const captionNote =
-        chkApiCaption.checked && getCaptionText()
-          ? ' (캡션 자동 전송 대기 중)'
-          : '';
+        chkApiCaption.checked && getCaptionText() ? ' (캡션 자동 전송 대기 중)' : '';
       setStatus(
-        `"${msg.fileName}" 첨부 완료!${captionNote} 인스타그램에서 '내 스토리에 추가'를 누르세요.`,
+        `"${msg.fileName}" 첨부 완료!${captionNote} 모바일 창에서 '내 스토리에 추가'를 누르세요.`,
         'success',
         false
       );
@@ -735,8 +598,6 @@ chrome.runtime.onMessage.addListener((msg) => {
     } else if (msg.status === 'error') {
       setStatus(`첨부 오류: ${msg.error || ''}`, 'error', false);
     }
-  } else if (msg.type === 'IG_ROTATE_STATE') {
-    rotateAlert.classList.toggle('hidden', !msg.rotatePromptDetected);
   } else if (msg.type === 'IG_CAPTION_RESULT') {
     if (msg.ok) {
       setStatus(
@@ -756,15 +617,16 @@ chrome.runtime.onMessage.addListener((msg) => {
   }
 });
 
-chrome.tabs.onActivated.addListener(() => {
-  refreshTabState().catch(() => {});
-});
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (tabId === activeTabId && (changeInfo.status === 'complete' || changeInfo.url)) {
-    refreshTabState().catch(() => {});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (companion && companion.tabId === tabId) {
+    companion = null;
+    renderUI();
   }
 });
 
+chrome.tabs.onActivated.addListener(() => {
+  refreshStatus().catch(() => {});
+});
+
 updateCharCount();
-refreshTabState().catch(() => {});
+refreshStatus().catch(() => {});

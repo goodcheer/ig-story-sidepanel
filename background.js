@@ -2,6 +2,7 @@ const RULE_ID_ANDROID = 101;
 const RULE_ID_IOS = 102;
 const ALL_RULE_IDS = [RULE_ID_ANDROID, RULE_ID_IOS];
 const STORAGE_KEY_TABS = 'mobileTabProfiles';
+const STORAGE_KEY_COMPANION = 'companionTarget';
 const STORAGE_KEY_DEFAULT_PROFILE = 'defaultDeviceProfile';
 
 const DEVICE_PROFILES = {
@@ -43,6 +44,30 @@ async function getMobileTabsMap() {
 
 async function saveMobileTabsMap(map) {
   await chrome.storage.session.set({ [STORAGE_KEY_TABS]: map });
+}
+
+async function getCompanionTarget() {
+  const { [STORAGE_KEY_COMPANION]: target } = await chrome.storage.session.get(
+    STORAGE_KEY_COMPANION
+  );
+  if (!target || typeof target.tabId !== 'number') return null;
+
+  try {
+    const tab = await chrome.tabs.get(target.tabId);
+    if (!tab) return null;
+    return { tabId: tab.id, windowId: tab.windowId };
+  } catch (_) {
+    await chrome.storage.session.remove(STORAGE_KEY_COMPANION);
+    return null;
+  }
+}
+
+async function setCompanionTarget(target) {
+  if (!target) {
+    await chrome.storage.session.remove(STORAGE_KEY_COMPANION);
+  } else {
+    await chrome.storage.session.set({ [STORAGE_KEY_COMPANION]: target });
+  }
 }
 
 async function syncSessionRules() {
@@ -162,6 +187,70 @@ async function disableMobileForTab(tabId, shouldReload = true) {
   }
 }
 
+async function ensureCompanionWindow(profileKey, anchorWindowId = null, focus = true) {
+  const profile =
+    profileKey === 'ios' || profileKey === 'android' ? profileKey : await getDefaultProfile();
+  await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: profile });
+
+  const existing = await getCompanionTarget();
+  if (existing) {
+    const map = await getMobileTabsMap();
+    const prevProfile = map[String(existing.tabId)];
+    if (prevProfile !== profile) {
+      await enableMobileForTab(existing.tabId, profile, true);
+    }
+    if (focus) {
+      try {
+        await chrome.windows.update(existing.windowId, { focused: true });
+      } catch (_) {}
+    }
+    return {
+      tabId: existing.tabId,
+      windowId: existing.windowId,
+      profile,
+      created: false,
+    };
+  }
+
+  // Position the 430x880 companion mobile window neatly on the left side of the main window
+  // so the Side Panel in the main browser window remains visible and never overlays Instagram.
+  let left = 40;
+  let top = 60;
+  try {
+    const anchor =
+      typeof anchorWindowId === 'number'
+        ? await chrome.windows.get(anchorWindowId)
+        : await chrome.windows.getLastFocused();
+    if (anchor) {
+      left = Math.max(16, (anchor.left ?? 40) + 24);
+      top = Math.max(40, (anchor.top ?? 60) + 40);
+    }
+  } catch (_) {}
+
+  const win = await chrome.windows.create({
+    url: 'about:blank',
+    type: 'popup',
+    width: 430,
+    height: 880,
+    left,
+    top,
+    focused: Boolean(focus),
+  });
+
+  const tabId = win?.tabs?.[0]?.id;
+  if (typeof tabId !== 'number') {
+    throw new Error('모바일 전용 창을 생성하지 못했습니다.');
+  }
+
+  await enableMobileForTab(tabId, profile, false);
+  await setCompanionTarget({ tabId, windowId: win.id });
+  await chrome.tabs.update(tabId, {
+    url: `https://www.instagram.com/#__ig_mobile_story__:${profile}`,
+  });
+
+  return { tabId, windowId: win.id, profile, created: true };
+}
+
 async function initSidePanelBehavior() {
   try {
     await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
@@ -181,6 +270,11 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const companion = await getCompanionTarget();
+  if (companion && companion.tabId === tabId) {
+    await setCompanionTarget(null);
+  }
+
   const map = await getMobileTabsMap();
   if (!(String(tabId) in map)) return;
   delete map[String(tabId)];
@@ -191,17 +285,73 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
 
-  if (message.type === 'GET_TAB_STATE') {
+  if (message.type === 'GET_STATUS') {
     (async () => {
-      const tabId = message.tabId;
+      const { tabId } = message;
       const map = await getMobileTabsMap();
       const defaultProfile = await getDefaultProfile();
+      const companion = await getCompanionTarget();
       const activeProfile = typeof tabId === 'number' ? map[String(tabId)] || null : null;
+      const companionProfile = companion ? map[String(companion.tabId)] || defaultProfile : null;
+
       sendResponse({
         ok: true,
-        enabled: Boolean(activeProfile),
-        profile: activeProfile || defaultProfile,
+        defaultProfile,
+        activeTabMobile: Boolean(activeProfile),
+        activeProfile: activeProfile || defaultProfile,
+        companion: companion
+          ? {
+              tabId: companion.tabId,
+              windowId: companion.windowId,
+              profile: companionProfile,
+            }
+          : null,
       });
+    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message.type === 'ENSURE_COMPANION_WINDOW') {
+    ensureCompanionWindow(message.profile, message.anchorWindowId, message.focus !== false)
+      .then((res) => sendResponse({ ok: true, ...res }))
+      .catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message.type === 'FOCUS_COMPANION_WINDOW') {
+    (async () => {
+      const companion = await getCompanionTarget();
+      if (companion) {
+        await chrome.windows.update(companion.windowId, { focused: true });
+        sendResponse({ ok: true, focused: true });
+      } else {
+        sendResponse({ ok: false, error: '열려 있는 모바일 창이 없습니다.' });
+      }
+    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message.type === 'CLOSE_COMPANION_WINDOW') {
+    (async () => {
+      const companion = await getCompanionTarget();
+      if (companion) {
+        await chrome.windows.remove(companion.windowId);
+        await setCompanionTarget(null);
+      }
+      sendResponse({ ok: true });
+    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message.type === 'SET_DEFAULT_PROFILE') {
+    (async () => {
+      const profile = message.profile === 'ios' ? 'ios' : 'android';
+      await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: profile });
+      const companion = await getCompanionTarget();
+      if (companion) {
+        await enableMobileForTab(companion.tabId, profile, true);
+      }
+      sendResponse({ ok: true, profile, reloadedCompanion: Boolean(companion) });
     })().catch((error) => sendResponse({ ok: false, error: String(error) }));
     return true;
   }
@@ -209,7 +359,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === 'ENABLE_MOBILE_TAB') {
     (async () => {
       const { tabId, profile, reload = true } = message;
-      const chosen = profile === 'ios' || profile === 'android' ? profile : await getDefaultProfile();
+      const chosen =
+        profile === 'ios' || profile === 'android' ? profile : await getDefaultProfile();
       await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: chosen });
       const active = await enableMobileForTab(tabId, chosen, reload);
       sendResponse({ ok: true, enabled: true, profile: active });
@@ -222,175 +373,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const { tabId, reload = true } = message;
       await disableMobileForTab(tabId, reload);
       sendResponse({ ok: true, enabled: false });
-    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
-
-  if (message.type === 'OPEN_MOBILE_INSTAGRAM_TAB') {
-    (async () => {
-      const profile =
-        message.profile === 'ios' || message.profile === 'android'
-          ? message.profile
-          : await getDefaultProfile();
-      await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: profile });
-
-      const tab = await chrome.tabs.create({ url: 'about:blank', active: true });
-      if (typeof tab.id === 'number') {
-        await enableMobileForTab(tab.id, profile, false);
-        await chrome.tabs.update(tab.id, {
-          url: `https://www.instagram.com/#__ig_mobile_story__:${profile}`,
-        });
-      }
-      sendResponse({ ok: true, tabId: tab.id, profile });
-    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
-
-  if (message.type === 'OPEN_PORTRAIT_POPUP') {
-    (async () => {
-      const profile =
-        message.profile === 'ios' || message.profile === 'android'
-          ? message.profile
-          : await getDefaultProfile();
-      await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: profile });
-
-      const panelWidth = Number(message.sidePanelWidth) || 400;
-      const targetWidth = Math.max(780, Math.min(1080, panelWidth + 460));
-
-      const win = await chrome.windows.create({
-        url: 'about:blank',
-        type: 'normal',
-        width: targetWidth,
-        height: 880,
-        focused: true,
-      });
-      const tabId = win?.tabs?.[0]?.id;
-      if (typeof tabId === 'number') {
-        await enableMobileForTab(tabId, profile, false);
-        await chrome.tabs.update(tabId, {
-          url: `https://www.instagram.com/#__ig_mobile_story__:${profile}`,
-        });
-      }
-      sendResponse({ ok: true, tabId, windowId: win?.id, profile });
-    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
-
-  if (message.type === 'RESIZE_FOR_MOBILE_SIDEPANEL') {
-    (async () => {
-      const { windowId, sidePanelWidth, realTabWidth } = message;
-      const win =
-        typeof windowId === 'number'
-          ? await chrome.windows.get(windowId)
-          : await chrome.windows.getLastFocused();
-
-      if (!win || typeof win.id !== 'number') {
-        sendResponse({ ok: false, error: '현재 브라우저 창을 찾을 수 없습니다.' });
-        return;
-      }
-
-      const { savedWindowBounds = {} } = await chrome.storage.session.get('savedWindowBounds');
-      const key = String(win.id);
-      if (!savedWindowBounds[key]) {
-        savedWindowBounds[key] = {
-          state: win.state,
-          left: win.left,
-          top: win.top,
-          width: win.width,
-          height: win.height,
-        };
-        await chrome.storage.session.set({ savedWindowBounds });
-      }
-
-      // Compute actual horizontal overhead between outer window and page viewport:
-      // - Docked Side Panel (Chrome): overhead ~= sidePanelWidth (~380-420px)
-      // - Floating/Overlay Side Panel (Naver Whale, etc.): overhead ~= 0-20px
-      let chromeOverhead = 0;
-      if (
-        typeof realTabWidth === 'number' &&
-        realTabWidth > 100 &&
-        typeof win.width === 'number' &&
-        win.width >= realTabWidth
-      ) {
-        chromeOverhead = win.width - realTabWidth;
-      } else {
-        chromeOverhead = Number(sidePanelWidth) || 0;
-      }
-
-      // Target a real Instagram tab viewport of ~580px (< 768px triggers mobile top '+' header,
-      // and < 860px keeps portrait orientation) while keeping the Side Panel open.
-      const desiredTabWidth = 580;
-      const targetWidth = Math.max(540, Math.min(1150, Math.round(chromeOverhead + desiredTabWidth)));
-      const targetHeight = Math.max(820, Math.min(win.height || 880, 960));
-
-      if (win.state === 'maximized' || win.state === 'fullscreen') {
-        await chrome.windows.update(win.id, { state: 'normal' });
-      }
-      await chrome.windows.update(win.id, {
-        width: targetWidth,
-        height: targetHeight,
-      });
-
-      sendResponse({
-        ok: true,
-        windowId: win.id,
-        width: targetWidth,
-        height: targetHeight,
-        chromeOverhead,
-        canRestore: true,
-      });
-    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
-
-  if (message.type === 'RESTORE_WINDOW_BOUNDS') {
-    (async () => {
-      const { windowId } = message;
-      const win =
-        typeof windowId === 'number'
-          ? await chrome.windows.get(windowId)
-          : await chrome.windows.getLastFocused();
-
-      if (!win || typeof win.id !== 'number') {
-        sendResponse({ ok: false, error: '복구할 창을 찾을 수 없습니다.' });
-        return;
-      }
-
-      const { savedWindowBounds = {} } = await chrome.storage.session.get('savedWindowBounds');
-      const key = String(win.id);
-      const saved = savedWindowBounds[key];
-      if (!saved) {
-        sendResponse({ ok: true, restored: false });
-        return;
-      }
-
-      if (saved.state === 'maximized' || saved.state === 'fullscreen') {
-        await chrome.windows.update(win.id, { state: saved.state });
-      } else {
-        await chrome.windows.update(win.id, {
-          state: 'normal',
-          left: saved.left,
-          top: saved.top,
-          width: saved.width,
-          height: saved.height,
-        });
-      }
-
-      delete savedWindowBounds[key];
-      await chrome.storage.session.set({ savedWindowBounds });
-      sendResponse({ ok: true, restored: true });
-    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
-
-  if (message.type === 'GET_WINDOW_RESIZE_STATE') {
-    (async () => {
-      const { windowId } = message;
-      const { savedWindowBounds = {} } = await chrome.storage.session.get('savedWindowBounds');
-      sendResponse({
-        ok: true,
-        canRestore: typeof windowId === 'number' && Boolean(savedWindowBounds[String(windowId)]),
-      });
     })().catch((error) => sendResponse({ ok: false, error: String(error) }));
     return true;
   }

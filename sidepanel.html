@@ -12,24 +12,13 @@
         <span class="status-dot" id="status-dot"></span>
         <div>
           <h1>IG Story Helper</h1>
-          <p class="subtitle" id="tab-status-text">현재 탭 확인 중...</p>
+          <p class="subtitle" id="tab-status-text">상태 확인 중...</p>
         </div>
       </div>
-      <span class="version-badge">v2.3.1</span>
+      <span class="version-badge">v2.4</span>
     </header>
 
     <main class="content">
-      <!-- Rotate prompt alert (shown automatically if Instagram CSS detects a wide window) -->
-      <section class="alert-card hidden" id="rotate-alert" role="alert">
-        <div class="alert-title">기기 회전 안내가 감지되었습니다</div>
-        <p class="alert-desc">
-          브라우저 창이 가로로 넓어 CSS 방향 검사가 작동했습니다. 사이드 패널을 유지한 채 창을 모바일 너비로 줄이면 바로 통과됩니다.
-        </p>
-        <button type="button" class="btn btn-warn" id="btn-fix-rotate">
-          모바일 너비로 맞추기 (사이드패널 유지)
-        </button>
-      </section>
-
       <!-- Card 1: Photo & Caption Upload -->
       <section class="card">
         <div class="card-header">
@@ -85,7 +74,7 @@
 
         <div class="action-row">
           <button type="button" class="btn btn-primary" id="btn-upload" disabled>
-            현재 인스타 탭에 사진 첨부
+            모바일 창에 사진 첨부 (스토리 열기)
           </button>
           <button type="button" class="btn btn-ghost hidden" id="btn-cancel-armed">
             대기 취소
@@ -93,14 +82,14 @@
         </div>
 
         <p class="status-msg" id="upload-status">
-          사진과 캡션을 입력하면 모바일·회전 우회를 적용하고 스토리 업로드를 준비합니다.
+          사진을 선택하면 전용 모바일 세로 창(430×880)이 열리고 스토리 작성 화면에 자동 첨부됩니다.
         </p>
       </section>
 
-      <!-- Card 2: Active Instagram Tab Mode Control -->
+      <!-- Card 2: Companion Portrait Window Control -->
       <section class="card">
         <div class="card-header">
-          <h2>2. 현재 탭 모바일 · 회전 우회</h2>
+          <h2>2. 전용 모바일 세로 창</h2>
           <div class="segmented" role="group" aria-label="기기 프로필">
             <button type="button" class="seg-btn active" id="prof-android" data-profile="android">
               Android
@@ -112,28 +101,25 @@
         </div>
 
         <div class="control-stack">
-          <button type="button" class="btn btn-secondary" id="btn-toggle-mobile">
-            모바일 스토리 모드 켜기
+          <button type="button" class="btn btn-secondary" id="btn-open-companion">
+            모바일 세로 창 열기 (430×880)
           </button>
-          <div class="split-row">
-            <button type="button" class="btn btn-ghost" id="btn-open-ig">
-              새 모바일 탭 열기
-            </button>
-            <button type="button" class="btn btn-ghost" id="btn-portrait-window">
-              모바일 너비 맞추기
-            </button>
-          </div>
+          <button type="button" class="btn btn-ghost" id="btn-close-companion" disabled>
+            모바일 세로 창 닫기
+          </button>
+          <button type="button" class="btn btn-ghost hidden" id="btn-reset-desktop-tab">
+            메인 창의 인스타 탭을 데스크톱 모드로 복구
+          </button>
         </div>
       </section>
 
       <!-- Card 3: Quick Guide -->
       <section class="card guide-card">
-        <h2>사용 순서</h2>
+        <h2>사용 방법</h2>
         <ol class="guide-list">
-          <li>브라우저 탭에서 <strong>instagram.com</strong>에 로그인된 상태로 둡니다.</li>
-          <li>위에서 스토리 사진을 선택하거나 드래그합니다. (모바일·세로 회전 우회 자동 적용)</li>
-          <li>이미 스토리가 있어 <code>+</code> 버튼이 숨겨진 경우, 사이드 패널을 유지한 채 창 너비를 모바일 크기로 자동 조절해 <strong>+ → 스토리</strong>로 진입합니다.</li>
-          <li>업로드가 끝나면 <strong>창 크기 원래대로</strong> 버튼으로 브라우저 크기를 복구할 수 있습니다.</li>
+          <li>메인 창은 그대로 두고 사이드 패널에서 스토리 사진과 캡션을 준비합니다.</li>
+          <li>사진을 선택하면 <strong>전용 모바일 세로 창(430×880)</strong>이 열리며(사이드 패널 겹침 없음), 상단 <code>+ → 스토리</code>를 자동 클릭해 사진을 첨부합니다.</li>
+          <li>모바일 창에서 <strong>내 스토리에 추가</strong>를 누르면 업로드 완료! 2번째·3번째 스토리도 사이드 패널에서 계속 이어서 올릴 수 있습니다.</li>
         </ol>
       </section>
     </main>

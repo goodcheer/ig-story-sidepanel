@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "IG Story Side Panel",
-  "version": "2.3.1",
-  "description": "인증된 인스타그램 탭에 모바일 모드와 세로 화면 회전 우회를 적용하고, 사이드 패널에서 스토리 사진과 캡션(문구)을 함께 업로드합니다.",
+  "version": "2.4.0",
+  "description": "사이드 패널은 메인 창에 유지하고, 전용 모바일 세로 창(430×880)을 연동해 인증된 세션으로 인스타그램 스토리 사진과 캡션을 연속 업로드합니다.",
   "permissions": [
     "sidePanel",
     "declarativeNetRequestWithHostAccess",
