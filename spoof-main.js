@@ -248,7 +248,7 @@
     let forcedMatches = null;
 
     if (
-      /^(?:(?:not\s+)?(?:all|screen)\s+and\s+)?\(\s*orientation\s*:\s*portrait\s*\)$/.test(
+      /^(?:not\s+)?(?:(?:all|screen)\s+and\s+)?\(\s*orientation\s*:\s*portrait\s*\)$/.test(
         normalized
       )
     ) {

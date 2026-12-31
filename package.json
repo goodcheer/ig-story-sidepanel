@@ -1,0 +1,10 @@
+{
+  "name": "ig-story-sidepanel",
+  "version": "2.7.0",
+  "private": true,
+  "description": "Property-based regression test runner for IG Story Side Panel extension",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:bench": "node tests/bench.mjs"
+  }
+}
