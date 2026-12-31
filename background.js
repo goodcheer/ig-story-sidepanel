@@ -257,7 +257,8 @@ const handlers = {
   },
 };
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender?.tab) return false; // Only accept control commands from extension pages (Side Panel).
   const fn = msg && typeof msg.type === 'string' ? handlers[msg.type] : null;
   if (!fn) return false;
   fn(msg)

@@ -145,3 +145,35 @@ test('Bug 6 (v2.3.1/v2.4.0): companion window is always 430x880 portrait popup a
     { runs: 40 }
   );
 });
+
+// Defense-in-depth: background control handlers reject messages from content scripts (sender.tab present)
+test('Security invariant: background.js ignores all control commands sent from a content-script tab', async () => {
+  const arbCommand = arbRecord({
+    type: arbElement([
+      'GET_STATUS',
+      'ENSURE_COMPANION_WINDOW',
+      'FOCUS_COMPANION_WINDOW',
+      'CLOSE_COMPANION_WINDOW',
+      'SET_DEFAULT_PROFILE',
+      'ENABLE_MOBILE_TAB',
+      'DISABLE_MOBILE_TAB',
+    ]),
+    tabId: arbInt(1, 999),
+    profile: arbElement(['android', 'ios']),
+  });
+
+  await forAllAsync(
+    arbCommand,
+    async ({ type, tabId, profile }) => {
+      const h = createBackgroundHarness();
+      const res = await h.sendMessage(
+        { type, tabId, profile },
+        { tab: { id: tabId, url: 'https://www.instagram.com/' } }
+      );
+      assert.equal(res, undefined, `content-script sender must be rejected for ${type}`);
+      assert.equal(h.createdWindows.length, 0);
+      assert.equal(h.dnrHistory.length, 0);
+    },
+    { runs: 40 }
+  );
+});

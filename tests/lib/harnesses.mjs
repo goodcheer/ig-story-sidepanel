@@ -145,9 +145,9 @@ export function createBackgroundHarness({ initialLocal = {}, initialSession = {}
     Math,
   });
 
-  function sendMessage(msg) {
+  function sendMessage(msg, sender = {}) {
     return new Promise((resolve) => {
-      const asyncFlag = onMessageListener(msg, {}, resolve);
+      const asyncFlag = onMessageListener(msg, sender, resolve);
       if (!asyncFlag) resolve(undefined);
     });
   }
