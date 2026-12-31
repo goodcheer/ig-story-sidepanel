@@ -560,6 +560,11 @@ btnOpenCompanion.addEventListener('click', async () => {
       'success',
       false
     );
+    if (chkApiCaption.checked && getCaptionText()) {
+      if (res.created) await waitForTabComplete(companion.tabId);
+      const pong = await waitForBridgeReady(companion.tabId, 10);
+      if (pong) await syncCaptionToTab(companion.tabId);
+    }
   }
 });
 
@@ -600,8 +605,14 @@ chrome.runtime.onMessage.addListener((msg) => {
     }
   } else if (msg.type === 'IG_CAPTION_RESULT') {
     if (msg.ok) {
+      const extra = [];
+      if (msg.transport) extra.push(msg.transport);
+      if (msg.hadSignedBody) extra.push('signed_body');
+      if (msg.serverCaptionPresent === true) extra.push('서버 반영 확인');
+      else if (msg.serverCaptionPresent === false) extra.push('서버 응답 캡션 미포함');
+      const detailText = extra.length ? ` · ${extra.join(', ')}` : '';
       setStatus(
-        `스토리 캡션("${msg.caption}")이 업로드 요청에 포함되어 전송되었습니다! (HTTP ${msg.status})`,
+        `스토리 캡션("${msg.caption}") 전송 완료! (HTTP ${msg.status}${detailText})`,
         'success',
         false
       );
@@ -609,11 +620,21 @@ chrome.runtime.onMessage.addListener((msg) => {
       updateCharCount();
     } else {
       setStatus(
-        `스토리 캡션 전송 응답: HTTP ${msg.status}. 표시되지 않으면 "사진 하단에도 문구 직접 합성" 옵션을 사용해 보세요.`,
+        `스토리 캡션 전송 응답: HTTP ${msg.status} (${msg.path || ''}). 표시되지 않으면 "사진 하단에도 문구 직접 합성" 옵션을 사용해 보세요.`,
         'error',
         false
       );
     }
+  } else if (msg.type === 'IG_CAPTION_DIAG') {
+    const posts = Array.isArray(msg.recentPosts) ? msg.recentPosts : [];
+    const summary = posts
+      .map((p) => `${p.via}:${p.path}${p.friendlyName ? `(${p.friendlyName})` : ''}`)
+      .join(' → ');
+    setStatus(
+      `사진 업로드는 감지됐으나 캡션 엔드포인트 미매칭 (${summary || '후속 POST 없음'}). 이 메시지를 알려주시면 바로 맞춰드릴게요.`,
+      'error',
+      false
+    );
   }
 });
 

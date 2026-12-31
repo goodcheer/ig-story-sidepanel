@@ -359,16 +359,71 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  // Forward Story caption injection result from spoof-main.js back to Side Panel.
-  document.addEventListener('__ig_story_caption_sent__', (event) => {
-    const detail = event?.detail || {};
-    notifyPanel({
-      type: 'IG_CAPTION_RESULT',
-      ok: Boolean(detail.ok),
-      status: detail.status,
-      caption: detail.caption || '',
-      transport: detail.transport || '',
-    });
+  const CAPTION_STORAGE_KEY = '__ig_story_pending_caption__';
+
+  function readStoredCaption() {
+    const dsText = document.documentElement?.dataset?.igStoryCaption;
+    if (typeof dsText === 'string' && dsText.trim()) return dsText.trim();
+    try {
+      return (window.sessionStorage.getItem(CAPTION_STORAGE_KEY) || '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function writeStoredCaption(text) {
+    const clean = typeof text === 'string' ? text.trim() : '';
+    if (document.documentElement) {
+      if (clean) {
+        document.documentElement.dataset.igStoryCaption = clean;
+      } else {
+        delete document.documentElement.dataset.igStoryCaption;
+      }
+    }
+    try {
+      if (clean) {
+        window.sessionStorage.setItem(CAPTION_STORAGE_KEY, clean);
+      } else {
+        window.sessionStorage.removeItem(CAPTION_STORAGE_KEY);
+      }
+    } catch (_) {
+      // Ignore storage restrictions
+    }
+    return clean;
+  }
+
+  // Forward Story caption injection result & diagnostics from spoof-main.js (MAIN world)
+  // via window.postMessage (CustomEvent.detail is stripped across V8 worlds in Chromium).
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (!data || data.__igStorySidePanel !== true) return;
+
+    if (data.type === 'IG_CAPTION_RESULT') {
+      if (data.ok) {
+        writeStoredCaption('');
+      }
+      notifyPanel({
+        type: 'IG_CAPTION_RESULT',
+        ok: Boolean(data.ok),
+        status: data.status,
+        caption: data.caption || '',
+        transport: data.transport || '',
+        format: data.format || '',
+        hadSignedBody: Boolean(data.hadSignedBody),
+        path: data.path || '',
+        hasMedia: Boolean(data.hasMedia),
+        serverCaptionPresent:
+          typeof data.serverCaptionPresent === 'boolean' ? data.serverCaptionPresent : null,
+      });
+    } else if (data.type === 'IG_CAPTION_DIAG') {
+      notifyPanel({
+        type: 'IG_CAPTION_DIAG',
+        ruploadSeen: Boolean(data.ruploadSeen),
+        captionArmed: Boolean(data.captionArmed),
+        recentPosts: Array.isArray(data.recentPosts) ? data.recentPosts : [],
+      });
+    }
   });
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -382,22 +437,15 @@
         mobileActive: isMobileActive(),
         profile: document.documentElement?.dataset?.igStoryMobileActive || null,
         rotatePromptDetected: hasRotatePrompt(),
-        pendingCaption: document.documentElement?.dataset?.igStoryCaption || '',
+        pendingCaption: readStoredCaption(),
         viewport: { width: window.innerWidth, height: window.innerHeight },
       });
       return false;
     }
 
     if (msg.type === 'IG_SET_CAPTION') {
-      const text = typeof msg.caption === 'string' ? msg.caption.trim() : '';
-      if (document.documentElement) {
-        if (text) {
-          document.documentElement.dataset.igStoryCaption = text;
-        } else {
-          delete document.documentElement.dataset.igStoryCaption;
-        }
-      }
-      sendResponse({ ok: true, caption: text });
+      const saved = writeStoredCaption(msg.caption);
+      sendResponse({ ok: true, caption: saved });
       return false;
     }
 

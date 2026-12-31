@@ -1,4 +1,4 @@
-# IG Story Side Panel (Chrome / Whale MV3 Extension · v2.4.0)
+# IG Story Side Panel (Chrome / Whale MV3 Extension · v2.5.0)
 
 사이드 패널을 메인 브라우저 창에 그대로 열어둔 채, **전용 모바일 세로 창(`430×880`)**을 연동해 인증된 인스타그램 세션으로 스토리를 연속 업로드할 수 있는 확장 프로그램입니다.
 
@@ -9,7 +9,7 @@
 - **인증 정보 미수집**: 동일 브라우저 프로필의 로그인 쿠키(세션)를 그대로 공유하므로 계정 정보나 토큰을 수집하지 않습니다.
 - **기기 회전 검사 완벽 통과**: 물리적으로 세로 비율(`430×880`)인 전용 창 + `MAIN` world (`document_start`)의 `screen.orientation` / `matchMedia` / `User-Agent` 스푸핑이 함께 동작합니다.
 - **연속 스토리 업로드 자동화**: 이미 스토리가 1개 이상 올라가 있어도 사이드 패널에서 다음 사진을 선택하면 전용 모바일 창의 **`+ → 스토리`** 메뉴를 자동으로 열어 사진을 바로 첨부합니다.
-- **스토리 캡션(하단 문구) 지원**: `configure_to_story` 요청의 `caption` 필드에 자동 주입하며, 필요 시 사진 하단 Canvas 합성 옵션도 제공합니다.
+- **스토리 캡션(하단 문구) 지원**: `configure_to_story` 요청(`form`, `JSON`, `Blob`, `signed_body` 포함)의 `caption` 필드에 자동 주입하고 `sessionStorage`로 페이지 전환 시에도 유지하며, 필요 시 사진 하단 Canvas 합성 옵션도 제공합니다.
 
 ## 설치 및 업데이트
 ```bash
