@@ -1,5 +1,4 @@
-// Side Panel controller: selects/pastes a photo, renders optional Canvas caption burn-in,
-// syncs pending text, and attaches files to the 430x880 companion mobile Instagram window.
+// Side Panel controller: selects/pastes a photo and attaches it to the 430x880 mobile window.
 
 const $ = (id) => document.getElementById(id);
 
@@ -13,10 +12,6 @@ const ui = {
   previewWrap: $('preview-wrap'),
   previewImg: $('preview-img'),
   btnClearPhoto: $('btn-clear-photo'),
-  captionInput: $('caption-input'),
-  captionCount: $('caption-count'),
-  chkApiCaption: $('chk-api-caption'),
-  chkBurnCaption: $('chk-burn-caption'),
   btnUpload: $('btn-upload'),
   btnCancelArmed: $('btn-cancel-armed'),
   uploadStatus: $('upload-status'),
@@ -34,26 +29,13 @@ const state = {
   companion: null, // { tabId, windowId, profile } | null
   profile: 'android',
   file: null,
-  originalDataUrl: null,
-  imageEl: null,
-  captionTimer: null,
+  dataUrl: null,
 };
 
-// ---------- UI State ----------
 function setToast(text = '', variant = '', showCancel = false) {
   ui.uploadStatus.textContent = text;
   ui.uploadStatus.className = 'toast' + (variant ? ` ${variant}` : '') + (text ? '' : ' hidden');
   ui.btnCancelArmed.classList.toggle('hidden', !showCancel);
-}
-
-function getCaption() {
-  return ui.captionInput.value.trim();
-}
-
-function renderCounter() {
-  const len = ui.captionInput.value.length;
-  ui.captionCount.textContent = `${len}/200`;
-  ui.captionCount.classList.toggle('hidden', len === 0);
 }
 
 function renderProfile(profile) {
@@ -71,18 +53,6 @@ function renderChrome() {
   ui.btnResetDesktopTab.classList.toggle('hidden', !state.activeTabMobile);
 }
 
-// ---------- Companion Tab Sync ----------
-async function syncCaption(tabId) {
-  if (typeof tabId !== 'number') return false;
-  const caption = ui.chkApiCaption.checked ? getCaption() : '';
-  try {
-    const res = await chrome.tabs.sendMessage(tabId, { type: 'IG_SET_CAPTION', caption });
-    return Boolean(res?.ok);
-  } catch (_) {
-    return false;
-  }
-}
-
 async function refreshStatus() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   state.activeTabId = typeof tab?.id === 'number' ? tab.id : null;
@@ -95,9 +65,6 @@ async function refreshStatus() {
       res.activeTabMobile && (!state.companion || state.companion.tabId !== state.activeTabId)
     );
     renderProfile(state.companion?.profile || res.defaultProfile);
-    if (state.companion && ui.chkApiCaption.checked && getCaption()) {
-      await syncCaption(state.companion.tabId);
-    }
   } else {
     state.companion = null;
     state.activeTabMobile = false;
@@ -128,15 +95,12 @@ async function waitForBridge(tabId, attempts = 16) {
     try {
       const pong = await chrome.tabs.sendMessage(tabId, { type: 'IG_PING' });
       if (pong?.ok) return pong;
-    } catch (_) {
-      // Page still initializing
-    }
+    } catch (_) {}
     await new Promise((r) => setTimeout(r, 350));
   }
   return null;
 }
 
-// ---------- Canvas Caption Burn-in ----------
 function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -146,106 +110,6 @@ function readFileAsDataUrl(file) {
   });
 }
 
-function loadImage(src) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('이미지 디코딩 실패'));
-    img.src = src;
-  });
-}
-
-function wrapLines(ctx, text, maxWidth) {
-  const lines = [];
-  for (const para of text.split(/\r?\n/)) {
-    if (!para.trim()) {
-      lines.push('');
-      continue;
-    }
-    let cur = '';
-    for (const ch of Array.from(para)) {
-      if (ctx.measureText(cur + ch).width > maxWidth && cur.length > 0) {
-        lines.push(cur.trimEnd());
-        cur = ch.trimStart();
-      } else {
-        cur += ch;
-      }
-    }
-    if (cur) lines.push(cur);
-  }
-  return lines;
-}
-
-function drawRoundedRect(ctx, x, y, w, h, r) {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
-
-function renderPhotoDataUrl() {
-  if (!state.originalDataUrl) return null;
-  const text = getCaption();
-  if (!ui.chkBurnCaption.checked || !text || !state.imageEl) {
-    return state.originalDataUrl;
-  }
-
-  const w = state.imageEl.naturalWidth;
-  const h = state.imageEl.naturalHeight;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return state.originalDataUrl;
-
-  ctx.drawImage(state.imageEl, 0, 0, w, h);
-
-  const fontSize = Math.max(20, Math.round(Math.min(w, h) * 0.042));
-  const lineHeight = Math.round(fontSize * 1.38);
-  const padX = Math.round(fontSize * 0.85);
-  const padY = Math.round(fontSize * 0.55);
-  const maxWidth = Math.round(w * 0.82);
-
-  ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  const lines = wrapLines(ctx, text, maxWidth);
-  const widest = Math.min(
-    maxWidth,
-    Math.max(...lines.map((l) => ctx.measureText(l).width), fontSize * 2)
-  );
-  const boxW = Math.min(w - Math.round(w * 0.08), Math.round(widest + padX * 2));
-  const boxH = lines.length * lineHeight + padY * 2;
-  const boxX = Math.round((w - boxW) / 2);
-  const boxY = Math.max(Math.round(h * 0.1), Math.round(h * 0.84 - boxH));
-
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
-  drawRoundedRect(ctx, boxX, boxY, boxW, boxH, Math.round(fontSize * 0.48));
-  ctx.fill();
-
-  ctx.fillStyle = '#ffffff';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
-  ctx.shadowBlur = Math.round(fontSize * 0.15);
-  const cx = Math.round(w / 2);
-  lines.forEach((line, i) => {
-    ctx.fillText(line, cx, boxY + padY + lineHeight * i + lineHeight / 2);
-  });
-
-  return canvas.toDataURL('image/jpeg', 0.93);
-}
-
-function updatePreview() {
-  if (!state.file || !state.originalDataUrl) return;
-  const url = renderPhotoDataUrl();
-  if (url) ui.previewImg.src = url;
-}
-
-// ---------- Upload Flow ----------
 async function selectFile(file) {
   if (!file) return;
   if (!file.type.startsWith('image/')) {
@@ -255,10 +119,8 @@ async function selectFile(file) {
 
   try {
     state.file = file;
-    state.originalDataUrl = await readFileAsDataUrl(file);
-    state.imageEl = await loadImage(state.originalDataUrl).catch(() => null);
-
-    updatePreview();
+    state.dataUrl = await readFileAsDataUrl(file);
+    ui.previewImg.src = state.dataUrl;
     ui.dropzone.classList.add('has-photo');
     ui.dropzoneEmpty.classList.add('hidden');
     ui.previewWrap.classList.remove('hidden');
@@ -272,8 +134,7 @@ async function selectFile(file) {
 
 function clearPhoto() {
   state.file = null;
-  state.originalDataUrl = null;
-  state.imageEl = null;
+  state.dataUrl = null;
   ui.previewImg.removeAttribute('src');
   ui.dropzone.classList.remove('has-photo');
   ui.dropzoneEmpty.classList.remove('hidden');
@@ -287,7 +148,7 @@ function clearPhoto() {
 }
 
 async function attachToCompanion() {
-  if (!state.file || !state.originalDataUrl) return;
+  if (!state.file || !state.dataUrl) return;
   await refreshStatus();
   setToast('모바일 창 준비 중…', 'info');
 
@@ -311,17 +172,11 @@ async function attachToCompanion() {
     return;
   }
 
-  await syncCaption(state.companion.tabId);
-
-  const burn = ui.chkBurnCaption.checked && Boolean(getCaption()) && Boolean(state.imageEl);
-  const name = burn
-    ? state.file.name.replace(/\.[^.]+$/, '') + '_caption.jpg'
-    : state.file.name;
   const payload = {
     type: 'IG_INJECT_FILE',
-    name,
-    mimeType: burn ? 'image/jpeg' : state.file.type || 'image/jpeg',
-    dataUrl: burn ? renderPhotoDataUrl() : state.originalDataUrl,
+    name: state.file.name,
+    mimeType: state.file.type || 'image/jpeg',
+    dataUrl: state.dataUrl,
     retried: false,
   };
 
@@ -334,7 +189,6 @@ async function attachToCompanion() {
       await chrome.tabs.update(state.companion.tabId, { url: 'https://www.instagram.com/' });
       await waitForTabComplete(state.companion.tabId);
       await waitForBridge(state.companion.tabId);
-      await syncCaption(state.companion.tabId);
       res = await chrome.tabs.sendMessage(state.companion.tabId, { ...payload, retried: 'home' });
     }
 
@@ -342,7 +196,6 @@ async function attachToCompanion() {
       await chrome.tabs.update(state.companion.tabId, { url: 'https://www.instagram.com/create/story/' });
       await waitForTabComplete(state.companion.tabId);
       await waitForBridge(state.companion.tabId);
-      await syncCaption(state.companion.tabId);
       res = await chrome.tabs.sendMessage(state.companion.tabId, { ...payload, retried: true });
     }
 
@@ -359,24 +212,6 @@ async function attachToCompanion() {
     setToast(`연결 오류: ${String(err)}`, 'error');
   }
 }
-
-// ---------- Event Wiring ----------
-ui.captionInput.addEventListener('input', () => {
-  renderCounter();
-  updatePreview();
-  clearTimeout(state.captionTimer);
-  state.captionTimer = setTimeout(() => {
-    if (state.companion) syncCaption(state.companion.tabId);
-  }, 250);
-});
-
-ui.chkApiCaption.addEventListener('change', () => {
-  if (state.companion) syncCaption(state.companion.tabId);
-});
-
-ui.chkBurnCaption.addEventListener('change', () => {
-  updatePreview();
-});
 
 ui.dropzone.addEventListener('click', (e) => {
   if (e.target.closest('#btn-clear-photo')) return;
@@ -416,7 +251,6 @@ ui.dropzone.addEventListener('drop', (e) => {
   if (file) selectFile(file);
 });
 
-// Paste image directly from clipboard (Cmd+V / Ctrl+V)
 document.addEventListener('paste', (e) => {
   const items = e.clipboardData?.items;
   if (!items) return;
@@ -474,10 +308,6 @@ ui.btnOpenCompanion.addEventListener('click', async () => {
   if (!res?.ok) return;
   state.companion = { tabId: res.tabId, windowId: res.windowId, profile: res.profile };
   renderChrome();
-  if (ui.chkApiCaption.checked && getCaption()) {
-    if (res.created) await waitForTabComplete(state.companion.tabId);
-    if (await waitForBridge(state.companion.tabId, 10)) await syncCaption(state.companion.tabId);
-  }
 });
 
 ui.btnCloseCompanion.addEventListener('click', async () => {
@@ -495,25 +325,13 @@ ui.btnResetDesktopTab.addEventListener('click', async () => {
 });
 
 chrome.runtime.onMessage.addListener((msg) => {
-  if (!msg || typeof msg.type !== 'string') return;
-  if (msg.type === 'IG_INJECT_EVENT') {
-    if (msg.status === 'attached') {
-      setToast("첨부 완료 · 모바일 창에서 '내 스토리에 추가'를 누르세요.", 'success');
-    } else if (msg.status === 'expired') {
-      setToast('대기 시간 만료', '');
-    } else if (msg.status === 'error') {
-      setToast(`첨부 오류: ${msg.error || ''}`, 'error');
-    }
-  } else if (msg.type === 'IG_COMMENT_RESULT') {
-    if (msg.stage === 'posting') {
-      setToast('댓글 등록 중…', 'info');
-    } else if (msg.stage === 'done' && msg.ok) {
-      setToast(`댓글 등록 완료 (${msg.via || `HTTP ${msg.status}`})`, 'success');
-      ui.captionInput.value = '';
-      renderCounter();
-    } else {
-      setToast(`댓글 등록 실패${msg.detail ? ` · ${msg.detail}` : ''}`, 'error');
-    }
+  if (!msg || msg.type !== 'IG_INJECT_EVENT') return;
+  if (msg.status === 'attached') {
+    setToast("첨부 완료 · 모바일 창에서 '내 스토리에 추가'를 누르세요.", 'success');
+  } else if (msg.status === 'expired') {
+    setToast('대기 시간 만료', '');
+  } else if (msg.status === 'error') {
+    setToast(`첨부 오류: ${msg.error || ''}`, 'error');
   }
 });
 
@@ -528,5 +346,4 @@ chrome.tabs.onActivated.addListener(() => {
   refreshStatus().catch(() => {});
 });
 
-renderCounter();
 refreshStatus().catch(() => {});

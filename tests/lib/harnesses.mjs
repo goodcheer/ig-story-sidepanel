@@ -335,10 +335,14 @@ export function createSpoofHarness({
     };
   }
 
+  let cookieReads = 0;
   const mockDocument = {
     documentElement: docEl,
     body: docBody,
-    cookie,
+    get cookie() {
+      cookieReads += 1;
+      return cookie;
+    },
     addEventListener() {},
     dispatchEvent(evt) {
       dispatchedEvents.push(evt);
@@ -359,6 +363,10 @@ export function createSpoofHarness({
       return null;
     },
   };
+
+  const origFetch = mockWindow.fetch;
+  const origXhrOpen = MockXHR.prototype.open;
+  const origXhrSend = MockXHR.prototype.send;
 
   const pendingTimers = [];
   const customSetTimeout = fastTimers
@@ -418,6 +426,12 @@ export function createSpoofHarness({
     window: mockWindow,
     document: mockDocument,
     XMLHttpRequest: MockXHR,
+    origFetch,
+    origXhrOpen,
+    origXhrSend,
+    get cookieReads() {
+      return cookieReads;
+    },
     storage,
     postedMessages,
     dispatchedEvents,

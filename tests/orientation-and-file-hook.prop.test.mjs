@@ -273,3 +273,18 @@ test('Bug 5 (v2.2.0/v2.3.0): 2nd+ story flow clicks top + -> Story menu item and
     { runs: 50 }
   );
 });
+
+// Zero-network-hook invariant: extension never patches fetch/XHR or accesses document.cookie
+test('Security invariant: spoof-main.js leaves fetch/XHR untouched and never reads cookies', () => {
+  forAll(
+    arbElement(['android', 'ios']),
+    (profile) => {
+      const h = createSpoofHarness({ hash: `#__ig_mobile_story__:${profile}` });
+      assert.equal(h.window.fetch, h.origFetch, 'window.fetch must not be monkey-patched');
+      assert.equal(h.XMLHttpRequest.prototype.open, h.origXhrOpen, 'XHR.open must not be patched');
+      assert.equal(h.XMLHttpRequest.prototype.send, h.origXhrSend, 'XHR.send must not be patched');
+      assert.equal(h.cookieReads, 0, 'document.cookie must never be accessed');
+    },
+    { runs: 20 }
+  );
+});

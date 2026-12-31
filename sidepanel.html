@@ -45,33 +45,10 @@
       </div>
 
       <div class="composer">
-        <div class="field-wrap">
-          <textarea
-            id="caption-input"
-            rows="2"
-            maxlength="200"
-            placeholder="문구 추가"
-            aria-label="문구 추가"
-          ></textarea>
-          <span class="counter hidden" id="caption-count">0</span>
-        </div>
-
-        <div class="toggles">
-          <label class="pill">
-            <input type="checkbox" id="chk-api-caption" checked />
-            <span>자동 댓글</span>
-          </label>
-          <label class="pill">
-            <input type="checkbox" id="chk-burn-caption" />
-            <span>이미지 합성</span>
-          </label>
-        </div>
-
         <div class="actions">
           <button type="button" class="btn-primary" id="btn-upload" disabled>스토리에 첨부</button>
           <button type="button" class="btn-subtle hidden" id="btn-cancel-armed">취소</button>
         </div>
-
         <p class="toast hidden" id="upload-status" role="status" aria-live="polite"></p>
       </div>
     </main>

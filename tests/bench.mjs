@@ -6,7 +6,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const files = [
   'dnr-and-companion.prop.test.mjs',
   'orientation-and-file-hook.prop.test.mjs',
-  'caption-and-comment.prop.test.mjs',
 ].map((f) => path.join(__dirname, f));
 
 const results = [];

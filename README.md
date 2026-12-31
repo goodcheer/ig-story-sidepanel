@@ -1,6 +1,6 @@
 # IG Story Side Panel
 
-Upload Instagram Stories from a desktop browser using your existing authenticated session — no credentials collected, no iframe embedding, no rotation lock.
+Upload Instagram Stories from a desktop browser using your existing authenticated session — no credentials collected, no iframe embedding, no network interception, no rotation lock.
 
 ## Architecture
 
@@ -8,9 +8,9 @@ Upload Instagram Stories from a desktop browser using your existing authenticate
 |---|---|---|
 | `manifest.json` | MV3 config | Permissions (`sidePanel`, `declarativeNetRequestWithHostAccess`, `storage`, `scripting`) and `instagram.com` content scripts. |
 | `background.js` | Service Worker (ESM) | Scopes per-tab mobile UA + strips `sec-ch-ua*` via DNR; creates/reuses the `430×880` portrait companion `popup` window. |
-| `spoof-main.js` | `MAIN` (`document_start`) | Activates only on flagged mobile tabs; spoofs portrait orientation, intercepts `input[type=file].click()` once, injects captions (including Comet `signed_body`), and posts follow-up Story comments via GraphQL / `i.instagram.com`. |
-| `content-bridge.js` | `ISOLATED` (`document_idle`) | Persists captions across navigations (`dataset` + `sessionStorage`), locates Story triggers (`+ → 스토리`), attaches `File` via `DataTransfer`, and forwards trusted `window.postMessage` events. |
-| `sidepanel.html` / `.css` / `.js` | Side Panel UI | Minimal Story composer (click, drag, or `⌘V`/`Ctrl+V` paste; optional live Canvas burn-in; `⌘Enter`/`Ctrl+Enter` attach). |
+| `spoof-main.js` | `MAIN` (`document_start`) | Activates only on flagged mobile tabs; spoofs portrait mobile environment (`navigator`, `screen`, `orientation`, `matchMedia`) and one-shot intercepts `input[type=file].click()`. |
+| `content-bridge.js` | `ISOLATED` (`document_idle`) | Locates Story triggers (`+ → 스토리`) and attaches the selected `File` via `DataTransfer`. |
+| `sidepanel.html` / `.css` / `.js` | Side Panel UI | Minimal Story photo uploader (click, drag, or `⌘V`/`Ctrl+V` paste; `⌘Enter`/`Ctrl+Enter` attach). |
 
 ## Install & Update
 
@@ -27,6 +27,6 @@ Load the folder in `chrome://extensions` or `whale://extensions` (**Developer mo
 Zero-dependency property-based regression suite (`node:test`):
 
 ```bash
-npm test            # run all property tests (~350 ms)
+npm test            # run all property tests
 npm run test:bench  # sorted per-test timing breakdown
 ```

@@ -1,13 +1,10 @@
 // ISOLATED-world bridge inside instagram.com:
-//   - Persists pending caption in dataset + sessionStorage across navigations
 //   - Discovers Story creation triggers (direct button or top '+' -> '스토리/Story' menu)
 //   - Attaches dropped File via DataTransfer when spoof-main.js intercepts input.click()
-//   - Forwards trusted MAIN-world postMessage events to the Side Panel
 
 (() => {
   'use strict';
 
-  const CAPTION_KEY = '__ig_story_pending_caption__';
   const CLICKABLE_SEL = 'a, button, [role="button"], [role="menuitem"], [tabindex="0"]';
 
   let pendingFile = null;
@@ -19,31 +16,6 @@
       chrome.runtime.sendMessage(payload).catch(() => {});
     } catch (_) {}
   };
-
-  // ---------- Caption Storage ----------
-  function readCaption() {
-    const ds = document.documentElement?.dataset?.igStoryCaption;
-    if (typeof ds === 'string' && ds.trim()) return ds.trim();
-    try {
-      return (window.sessionStorage.getItem(CAPTION_KEY) || '').trim();
-    } catch (_) {
-      return '';
-    }
-  }
-
-  function writeCaption(text) {
-    const clean = typeof text === 'string' ? text.trim() : '';
-    const ds = document.documentElement?.dataset;
-    if (ds) {
-      if (clean) ds.igStoryCaption = clean;
-      else delete ds.igStoryCaption;
-    }
-    try {
-      if (clean) window.sessionStorage.setItem(CAPTION_KEY, clean);
-      else window.sessionStorage.removeItem(CAPTION_KEY);
-    } catch (_) {}
-    return clean;
-  }
 
   // ---------- File Arming & Attachment ----------
   function disarmFile() {
@@ -254,7 +226,7 @@
     return null;
   }
 
-  // ---------- Cross-World Events & Runtime Bus ----------
+  // ---------- Intercept Listener & Runtime Bus ----------
   document.addEventListener('__ig_story_input_intercepted__', () => {
     const input = document.querySelector('input[data-ig-story-target="1"]');
     if (!input) return;
@@ -279,24 +251,6 @@
     }
   });
 
-  window.addEventListener('message', (event) => {
-    if (event.source !== window) return;
-    const data = event.data;
-    if (!data || data.__igStorySidePanel !== true || data.type !== 'IG_COMMENT_RESULT') return;
-
-    if (data.stage === 'done' && data.ok) writeCaption('');
-    notifyPanel({
-      type: 'IG_COMMENT_RESULT',
-      stage: data.stage || '',
-      ok: Boolean(data.ok),
-      status: data.status,
-      via: data.via || '',
-      caption: data.caption || '',
-      mediaPk: data.mediaPk || '',
-      detail: data.detail || '',
-    });
-  });
-
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg.type !== 'string') return false;
 
@@ -308,14 +262,8 @@
         pathname: window.location.pathname,
         mobileActive: Boolean(profile),
         profile,
-        pendingCaption: readCaption(),
         viewport: { width: window.innerWidth, height: window.innerHeight },
       });
-      return false;
-    }
-
-    if (msg.type === 'IG_SET_CAPTION') {
-      sendResponse({ ok: true, caption: writeCaption(msg.caption) });
       return false;
     }
 
