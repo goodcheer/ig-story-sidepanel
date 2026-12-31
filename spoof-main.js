@@ -1,61 +1,33 @@
 (() => {
   'use strict';
 
-  const FRAME_PREFIX = 'ig_story_mobile_frame:';
   const HASH_PREFIX = '#__ig_mobile_story__:';
   const STORAGE_KEY = '__ig_story_mobile_profile__';
 
-  function hasExtensionAncestor() {
+  function detectActiveProfile() {
+    if (window.location.hash.startsWith(HASH_PREFIX)) {
+      const profile =
+        window.location.hash.slice(HASH_PREFIX.length) === 'ios' ? 'ios' : 'android';
+      try {
+        window.sessionStorage.setItem(STORAGE_KEY, profile);
+        window.history.replaceState(
+          null,
+          '',
+          window.location.pathname + window.location.search
+        );
+      } catch (_) {
+        // Ignore storage/history restrictions
+      }
+      return profile;
+    }
+
     try {
-      const origins = window.location.ancestorOrigins;
-      if (!origins || origins.length === 0) return false;
-      for (let i = 0; i < origins.length; i += 1) {
-        if (String(origins[i]).startsWith('chrome-extension://')) {
-          return true;
-        }
+      const saved = window.sessionStorage.getItem(STORAGE_KEY);
+      if (saved === 'android' || saved === 'ios') {
+        return saved;
       }
     } catch (_) {
-      // Ignore cross-origin errors
-    }
-    return false;
-  }
-
-  function detectActiveProfile() {
-    // 1. Inside our extension Side Panel iframe
-    if (
-      window.self !== window.top &&
-      typeof window.name === 'string' &&
-      window.name.startsWith(FRAME_PREFIX) &&
-      hasExtensionAncestor()
-    ) {
-      return window.name.slice(FRAME_PREFIX.length) === 'ios' ? 'ios' : 'android';
-    }
-
-    // 2. Inside our dedicated portrait pop-out window
-    if (window.self === window.top) {
-      if (window.location.hash.startsWith(HASH_PREFIX)) {
-        const profile = window.location.hash.slice(HASH_PREFIX.length) === 'ios' ? 'ios' : 'android';
-        try {
-          window.sessionStorage.setItem(STORAGE_KEY, profile);
-          window.history.replaceState(
-            null,
-            '',
-            window.location.pathname + window.location.search
-          );
-        } catch (_) {
-          // Ignore storage/history restrictions
-        }
-        return profile;
-      }
-
-      try {
-        const saved = window.sessionStorage.getItem(STORAGE_KEY);
-        if (saved === 'android' || saved === 'ios') {
-          return saved;
-        }
-      } catch (_) {
-        // Ignore storage restrictions
-      }
+      // Ignore storage restrictions
     }
 
     return null;
@@ -65,6 +37,21 @@
   if (!profileKey) {
     // Normal desktop Instagram tab: do not alter anything.
     return;
+  }
+
+  // Mark active state for content-bridge.js
+  if (document.documentElement) {
+    document.documentElement.dataset.igStoryMobileActive = profileKey;
+  } else {
+    document.addEventListener(
+      'DOMContentLoaded',
+      () => {
+        if (document.documentElement) {
+          document.documentElement.dataset.igStoryMobileActive = profileKey;
+        }
+      },
+      { once: true }
+    );
   }
 
   const PROFILES = {
@@ -143,7 +130,7 @@
     }
   }
 
-  // 1. Spoof Navigator properties so JS UA/touch checks match mobile headers.
+  // 1. Spoof Navigator properties so JS mobile/touch checks match HTTP UA headers.
   const navProto = Object.getPrototypeOf(window.navigator);
   defineGetter(navProto, 'userAgent', () => profile.userAgent);
   defineGetter(navProto, 'appVersion', () => profile.userAgent.replace(/^Mozilla\//, ''));
@@ -164,8 +151,7 @@
     }
   }
 
-  // 2. Spoof Screen dimensions & ScreenOrientation to always report Portrait.
-  //    This bypasses Instagram's "Rotate your device to add to your story." gate.
+  // 2. Spoof Screen & Orientation to always report Portrait.
   const screenProto = Object.getPrototypeOf(window.screen);
   defineGetter(screenProto, 'width', () => profile.width);
   defineGetter(screenProto, 'height', () => profile.height);
@@ -204,7 +190,54 @@
   defineGetter(screenProto, 'orientation', () => fakeOrientation);
   defineGetter(window.screen, 'orientation', () => fakeOrientation);
 
-  // 3. Spoof matchMedia for orientation & mobile pointer/hover queries.
+  // 3. Spoof viewport dimensions on wide desktop tabs so JS checks like
+  //    (window.innerWidth > window.innerHeight) always evaluate as Portrait.
+  const origInnerWidthDesc = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+  const origInnerHeightDesc = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+  const origOuterWidthDesc = Object.getOwnPropertyDescriptor(window, 'outerWidth');
+  const origOuterHeightDesc = Object.getOwnPropertyDescriptor(window, 'outerHeight');
+
+  function getRealInnerWidth() {
+    return origInnerWidthDesc?.get ? origInnerWidthDesc.get.call(window) : profile.width;
+  }
+  function getRealInnerHeight() {
+    return origInnerHeightDesc?.get ? origInnerHeightDesc.get.call(window) : profile.height;
+  }
+  function getPortraitWidth() {
+    const rw = getRealInnerWidth();
+    const rh = getRealInnerHeight();
+    if (rw < rh) return rw;
+    return Math.max(320, Math.min(profile.width, Math.floor(rh * 0.54)));
+  }
+
+  if (origInnerWidthDesc?.configurable) {
+    defineGetter(window, 'innerWidth', () => getPortraitWidth());
+  }
+  if (origOuterWidthDesc?.configurable) {
+    defineGetter(window, 'outerWidth', () => {
+      const ow = origOuterWidthDesc.get ? origOuterWidthDesc.get.call(window) : profile.width;
+      const oh = origOuterHeightDesc?.get ? origOuterHeightDesc.get.call(window) : profile.height;
+      return ow < oh ? ow : getPortraitWidth();
+    });
+  }
+
+  if (window.visualViewport) {
+    const realVV = window.visualViewport;
+    const vvProxy = new Proxy(realVV, {
+      get(target, prop) {
+        if (prop === 'width') {
+          const w = target.width;
+          const h = target.height;
+          return w < h ? w : Math.max(320, Math.min(profile.width, Math.floor(h * 0.54)));
+        }
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+    defineGetter(window, 'visualViewport', () => vvProxy);
+  }
+
+  // 4. Spoof matchMedia for orientation & mobile pointer/hover queries.
   const origMatchMedia = window.matchMedia.bind(window);
   window.matchMedia = function patchedMatchMedia(query) {
     const mql = origMatchMedia(query);
@@ -214,13 +247,21 @@
     const isNegated = /^not\b/.test(normalized);
     let forcedMatches = null;
 
-    if (/^(?:(?:not\s+)?(?:all|screen)\s+and\s+)?\(\s*orientation\s*:\s*portrait\s*\)$/.test(normalized)) {
+    if (
+      /^(?:(?:not\s+)?(?:all|screen)\s+and\s+)?\(\s*orientation\s*:\s*portrait\s*\)$/.test(
+        normalized
+      )
+    ) {
       forcedMatches = !isNegated;
     } else if (/\(\s*orientation\s*:\s*landscape\s*\)/.test(normalized) && !isNegated) {
       forcedMatches = false;
-    } else if (/^(?:(?:all|screen)\s+and\s+)?\(\s*(?:any-)?pointer\s*:\s*coarse\s*\)$/.test(normalized)) {
+    } else if (
+      /^(?:(?:all|screen)\s+and\s+)?\(\s*(?:any-)?pointer\s*:\s*coarse\s*\)$/.test(normalized)
+    ) {
       forcedMatches = true;
-    } else if (/^(?:(?:all|screen)\s+and\s+)?\(\s*(?:any-)?hover\s*:\s*none\s*\)$/.test(normalized)) {
+    } else if (
+      /^(?:(?:all|screen)\s+and\s+)?\(\s*(?:any-)?hover\s*:\s*none\s*\)$/.test(normalized)
+    ) {
       forcedMatches = true;
     }
 
@@ -229,7 +270,7 @@
     }
 
     return new Proxy(mql, {
-      get(target, prop, receiver) {
+      get(target, prop) {
         if (prop === 'matches') return forcedMatches;
         const val = Reflect.get(target, prop, target);
         return typeof val === 'function' ? val.bind(target) : val;
@@ -237,9 +278,9 @@
     });
   };
 
-  // 4. One-shot hook on HTMLInputElement.prototype.click so that when the user drops
-  //    or selects a photo in the Side Panel bar, clicking Instagram's Story button
-  //    attaches the file directly without popping up a second OS file dialog.
+  // 5. One-shot hook on HTMLInputElement.prototype.click so that when a photo is
+  //    selected/dropped in the Side Panel, clicking Instagram's Story button attaches
+  //    the file directly without opening a second OS file dialog.
   const origInputClick = HTMLInputElement.prototype.click;
   HTMLInputElement.prototype.click = function patchedInputClick(...args) {
     try {
@@ -256,7 +297,7 @@
         return;
       }
     } catch (_) {
-      // Fall back to default click behavior
+      // Fall back to native click
     }
     return origInputClick.apply(this, args);
   };

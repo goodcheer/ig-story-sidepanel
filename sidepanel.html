@@ -7,74 +7,116 @@
     <link rel="stylesheet" href="sidepanel.css" />
   </head>
   <body>
-    <header class="toolbar">
+    <header class="header">
       <div class="brand">
-        <span class="status-dot" id="status-dot" title="모바일 세로 모드 준비 중"></span>
-        <span class="brand-title">IG Story</span>
+        <span class="status-dot" id="status-dot"></span>
+        <div>
+          <h1>IG Story Helper</h1>
+          <p class="subtitle" id="tab-status-text">현재 탭 확인 중...</p>
+        </div>
       </div>
-
-      <div class="toolbar-actions">
-        <button type="button" class="icon-btn" id="btn-home" title="인스타그램 홈">
-          홈
-        </button>
-        <button type="button" class="icon-btn" id="btn-reload" title="새로고침">
-          ↻
-        </button>
-        <button
-          type="button"
-          class="icon-btn profile-btn"
-          id="btn-profile"
-          title="모바일 기기 프로필 전환 (Android / iPhone)"
-        >
-          Android
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          id="btn-popup"
-          title="로그인이 안 보이거나 쿠키가 차단될 때 별도 세로 창으로 열기"
-        >
-          새 창 ↗
-        </button>
-      </div>
+      <span class="version-badge">v2.0</span>
     </header>
 
-    <section class="upload-bar" id="dropzone" aria-label="스토리 사진 빠른 첨부">
-      <input
-        type="file"
-        id="quick-file-input"
-        accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
-        hidden
-      />
-      <div class="upload-row">
-        <button type="button" class="primary-btn" id="btn-pick-file">
-          사진 선택 / 드래그
+    <main class="content">
+      <!-- Rotate prompt alert (shown automatically if Instagram CSS detects a wide window) -->
+      <section class="alert-card hidden" id="rotate-alert" role="alert">
+        <div class="alert-title">기기 회전 안내가 감지되었습니다</div>
+        <p class="alert-desc">
+          브라우저 창이 가로로 넓어 CSS 방향 검사가 작동했습니다. 현재 탭을 세로 창으로 전환하면 바로 통과됩니다.
+        </p>
+        <button type="button" class="btn btn-warn" id="btn-fix-rotate">
+          현재 탭을 세로 창(430×880)으로 전환
         </button>
-        <span class="upload-hint" id="upload-status">
-          사진을 놓거나 아래 인스타에서 바로 스토리를 올리세요
-        </span>
-        <button type="button" class="cancel-btn hidden" id="btn-cancel-file">
-          취소
-        </button>
-      </div>
-    </section>
+      </section>
 
-    <main class="stage">
-      <div class="frame-shell">
-        <div class="loading-overlay" id="loading-overlay">
-          <div class="spinner"></div>
-          <p>모바일 세로 모드 준비 중...</p>
+      <!-- Card 1: Photo Upload -->
+      <section class="card">
+        <div class="card-header">
+          <h2>1. 스토리 사진 업로드</h2>
+          <button type="button" class="text-btn hidden" id="btn-clear-photo">지우기</button>
         </div>
-        <iframe
-          id="ig-frame"
-          title="Instagram Mobile Web"
-          allow="camera; microphone; clipboard-read; clipboard-write"
-        ></iframe>
-      </div>
+
+        <input
+          type="file"
+          id="file-input"
+          accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
+          hidden
+        />
+
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="스토리 사진 선택 또는 드래그">
+          <div class="dropzone-empty" id="dropzone-empty">
+            <div class="drop-icon">+</div>
+            <div class="drop-title">사진을 여기에 끌어다 놓거나 클릭</div>
+            <div class="drop-sub">JPG · PNG · WebP · HEIC</div>
+          </div>
+
+          <div class="preview-wrap hidden" id="preview-wrap">
+            <img id="preview-img" alt="선택한 스토리 사진 미리보기" />
+            <div class="preview-meta">
+              <div class="preview-name" id="preview-name"></div>
+              <div class="preview-dim" id="preview-dim"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button type="button" class="btn btn-primary" id="btn-upload" disabled>
+            현재 인스타 탭에 사진 첨부
+          </button>
+          <button type="button" class="btn btn-ghost hidden" id="btn-cancel-armed">
+            대기 취소
+          </button>
+        </div>
+
+        <p class="status-msg" id="upload-status">
+          사진을 선택하면 모바일 모드와 화면 회전 우회를 자동으로 적용하고 스토리 첨부를 준비합니다.
+        </p>
+      </section>
+
+      <!-- Card 2: Active Instagram Tab Mode Control -->
+      <section class="card">
+        <div class="card-header">
+          <h2>2. 현재 탭 모바일 · 회전 우회</h2>
+          <div class="segmented" role="group" aria-label="기기 프로필">
+            <button type="button" class="seg-btn active" id="prof-android" data-profile="android">
+              Android
+            </button>
+            <button type="button" class="seg-btn" id="prof-ios" data-profile="ios">
+              iPhone
+            </button>
+          </div>
+        </div>
+
+        <div class="control-stack">
+          <button type="button" class="btn btn-secondary" id="btn-toggle-mobile">
+            모바일 스토리 모드 켜기
+          </button>
+          <div class="split-row">
+            <button type="button" class="btn btn-ghost" id="btn-open-ig">
+              새 모바일 탭 열기
+            </button>
+            <button type="button" class="btn btn-ghost" id="btn-portrait-window">
+              세로 창으로 전환 ↗
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Card 3: Quick Guide -->
+      <section class="card guide-card">
+        <h2>사용 순서</h2>
+        <ol class="guide-list">
+          <li>브라우저 탭에서 <strong>instagram.com</strong>에 로그인된 상태로 둡니다.</li>
+          <li>위에서 스토리 사진을 선택하거나 드래그합니다. (모바일·세로 회전 우회 자동 적용)</li>
+          <li>자동 첨부가 대기 중이면 인스타 화면의 <strong>내 스토리(+)</strong>를 눌러 바로 편집·공유합니다.</li>
+          <li>넓은 창에서 회전 안내가 뜨면 <strong>세로 창으로 전환 ↗</strong>을 눌러 통과하세요.</li>
+        </ol>
+      </section>
     </main>
 
-    <footer class="footer-note">
-      브라우저의 인증된 인스타그램 세션을 그대로 사용합니다 · 계정 정보 미수집
+    <footer class="footer">
+      브라우저의 인증된 인스타그램 세션만 사용합니다 · 계정 정보 미수집
     </footer>
 
     <script src="sidepanel.js"></script>

@@ -1,21 +1,23 @@
 (() => {
   'use strict';
 
-  const FRAME_PREFIX = 'ig_story_mobile_frame:';
-  if (window.self === window.top || !String(window.name || '').startsWith(FRAME_PREFIX)) {
-    return;
-  }
-
-  const EXTENSION_ORIGIN = new URL(chrome.runtime.getURL('')).origin;
-
   let pendingFile = null;
   let disarmTimer = null;
 
-  function postToPanel(payload) {
+  function isMobileActive() {
+    return Boolean(document.documentElement?.dataset?.igStoryMobileActive);
+  }
+
+  function hasRotatePrompt() {
+    const text = document.body?.innerText || '';
+    return /기기를 회전|Rotate your device/i.test(text);
+  }
+
+  function notifyPanel(payload) {
     try {
-      window.parent.postMessage(payload, EXTENSION_ORIGIN);
+      chrome.runtime.sendMessage(payload).catch(() => {});
     } catch (_) {
-      // Ignore if parent frame is gone
+      // Side panel might be closed
     }
   }
 
@@ -28,6 +30,24 @@
     if (document.documentElement) {
       document.documentElement.dataset.igStoryFileArmed = '0';
     }
+  }
+
+  function dataUrlToFile(dataUrl, name, fallbackMime) {
+    const commaIdx = dataUrl.indexOf(',');
+    const meta = commaIdx >= 0 ? dataUrl.slice(0, commaIdx) : '';
+    const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+    const mimeMatch = meta.match(/data:([^;]+);/i);
+    const mimeType = (mimeMatch && mimeMatch[1]) || fallbackMime || 'image/jpeg';
+
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new File([bytes], name || 'story.jpg', {
+      type: mimeType,
+      lastModified: Date.now(),
+    });
   }
 
   function attachFileToInput(input, file) {
@@ -53,7 +73,6 @@
     const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
     if (inputs.length === 0) return null;
 
-    // Prefer inputs accepting images inside a story creation route or form.
     const imageInputs = inputs.filter((el) => {
       const accept = (el.getAttribute('accept') || '').toLowerCase();
       return !accept || accept.includes('image');
@@ -114,14 +133,14 @@
 
     try {
       attachFileToInput(input, file);
-      postToPanel({
-        type: 'IG_STORY_INJECT_RESULT',
+      notifyPanel({
+        type: 'IG_INJECT_EVENT',
         status: 'attached',
         fileName: file.name,
       });
     } catch (err) {
-      postToPanel({
-        type: 'IG_STORY_INJECT_RESULT',
+      notifyPanel({
+        type: 'IG_INJECT_EVENT',
         status: 'error',
         error: String(err),
       });
@@ -134,94 +153,95 @@
     }
   });
 
-  window.addEventListener('message', (event) => {
-    if (event.origin !== EXTENSION_ORIGIN) return;
-    const msg = event.data;
-    if (!msg || typeof msg.type !== 'string') return;
+  // Watch for Instagram's rotate-device warning in case CSS @media (orientation: landscape)
+  // triggers on a wide desktop window, so the Side Panel can offer 1-click portrait resizing.
+  let lastRotateState = false;
+  let observerTimer = null;
+  if (document.body) {
+    const observer = new MutationObserver(() => {
+      if (!isMobileActive()) return;
+      if (observerTimer) return;
+      observerTimer = setTimeout(() => {
+        observerTimer = null;
+        const detected = hasRotatePrompt();
+        if (detected !== lastRotateState) {
+          lastRotateState = detected;
+          notifyPanel({
+            type: 'IG_ROTATE_STATE',
+            rotatePromptDetected: detected,
+          });
+        }
+      }, 400);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
 
-    if (msg.type === 'IG_STORY_PING') {
-      postToPanel({
-        type: 'IG_STORY_PONG',
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (!msg || typeof msg.type !== 'string') return false;
+
+    if (msg.type === 'IG_PING') {
+      sendResponse({
+        ok: true,
         url: window.location.href,
+        mobileActive: isMobileActive(),
+        profile: document.documentElement?.dataset?.igStoryMobileActive || null,
+        rotatePromptDetected: hasRotatePrompt(),
         viewport: { width: window.innerWidth, height: window.innerHeight },
-        orientation: window.screen?.orientation?.type || 'unknown',
       });
-      return;
+      return false;
     }
 
-    if (msg.type === 'IG_STORY_DISARM_FILE') {
+    if (msg.type === 'IG_DISARM_FILE') {
       disarmFile();
-      postToPanel({ type: 'IG_STORY_INJECT_RESULT', status: 'disarmed' });
-      return;
+      sendResponse({ ok: true, status: 'disarmed' });
+      return false;
     }
 
-    if (msg.type === 'IG_STORY_INJECT_FILE') {
+    if (msg.type === 'IG_INJECT_FILE') {
       try {
-        const file = new File([msg.buffer], msg.name || 'story.jpg', {
-          type: msg.mimeType || 'image/jpeg',
-          lastModified: Date.now(),
-        });
+        const file = dataUrlToFile(msg.dataUrl, msg.name, msg.mimeType);
 
-        // 1. If a story file input is already present in the DOM, attach directly.
+        // 1. Direct attach if a story file input already exists
         const existingInput = findExistingStoryFileInput();
         if (existingInput) {
           disarmFile();
           attachFileToInput(existingInput, file);
-          postToPanel({
-            type: 'IG_STORY_INJECT_RESULT',
-            status: 'attached',
-            fileName: file.name,
-          });
-          return;
+          sendResponse({ ok: true, status: 'attached', fileName: file.name });
+          return false;
         }
 
-        // 2. Otherwise arm one-shot interception on HTMLInputElement.prototype.click.
+        // 2. Arm one-shot interception on HTMLInputElement.prototype.click
         disarmFile();
         pendingFile = file;
         document.documentElement.dataset.igStoryFileArmed = '1';
         disarmTimer = setTimeout(() => {
           disarmFile();
-          postToPanel({ type: 'IG_STORY_INJECT_RESULT', status: 'expired' });
-        }, 60_000);
+          notifyPanel({ type: 'IG_INJECT_EVENT', status: 'expired' });
+        }, 120_000);
 
-        // 3. Try triggering an unambiguous Story-add button automatically.
+        // 3. Try auto-clicking an unambiguous Story-add button
         const trigger = findStoryTriggerButton();
         if (trigger) {
           trigger.click();
-          // Give the page a brief moment to invoke input.click(); if still armed,
-          // notify the user to tap the story button manually.
           setTimeout(() => {
             if (pendingFile) {
-              postToPanel({
-                type: 'IG_STORY_INJECT_RESULT',
-                status: 'armed',
-                fileName: file.name,
-              });
+              sendResponse({ ok: true, status: 'armed', fileName: file.name });
+            } else {
+              sendResponse({ ok: true, status: 'attached', fileName: file.name });
             }
-          }, 400);
-        } else {
-          postToPanel({
-            type: 'IG_STORY_INJECT_RESULT',
-            status: 'armed',
-            fileName: file.name,
-          });
+          }, 450);
+          return true;
         }
+
+        sendResponse({ ok: true, status: 'armed', fileName: file.name });
+        return false;
       } catch (err) {
         disarmFile();
-        postToPanel({
-          type: 'IG_STORY_INJECT_RESULT',
-          status: 'error',
-          error: String(err),
-        });
+        sendResponse({ ok: false, status: 'error', error: String(err) });
+        return false;
       }
     }
-  });
 
-  // Notify parent panel once bridge is ready.
-  postToPanel({
-    type: 'IG_STORY_PONG',
-    url: window.location.href,
-    viewport: { width: window.innerWidth, height: window.innerHeight },
-    orientation: window.screen?.orientation?.type || 'unknown',
+    return false;
   });
 })();

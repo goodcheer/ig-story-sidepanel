@@ -1,18 +1,19 @@
 {
   "manifest_version": 3,
   "name": "IG Story Side Panel",
-  "version": "1.0.1",
-  "description": "인증된 인스타그램 브라우저 세션을 그대로 활용해 크롬 사이드 패널에서 모바일 UI로 스토리를 업로드합니다.",
+  "version": "2.0.0",
+  "description": "인증된 인스타그램 탭에 모바일 모드와 세로 화면 회전 우회를 적용하고, 사이드 패널에서 스토리 사진을 바로 첨부합니다.",
   "permissions": [
     "sidePanel",
     "declarativeNetRequestWithHostAccess",
-    "storage"
+    "storage",
+    "scripting"
   ],
   "host_permissions": [
     "https://*.instagram.com/*"
   ],
   "action": {
-    "default_title": "Instagram 스토리 사이드 패널 열기",
+    "default_title": "Instagram 스토리 업로더 열기",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -36,14 +37,12 @@
       "matches": ["https://*.instagram.com/*"],
       "js": ["spoof-main.js"],
       "run_at": "document_start",
-      "all_frames": true,
       "world": "MAIN"
     },
     {
       "matches": ["https://*.instagram.com/*"],
       "js": ["content-bridge.js"],
       "run_at": "document_idle",
-      "all_frames": true,
       "world": "ISOLATED"
     }
   ]

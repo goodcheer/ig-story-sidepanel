@@ -1,7 +1,8 @@
-const RULE_ID_FRAME_HEADERS = 1;
-const RULE_ID_SIDEPANEL_UA = 2;
-const RULE_ID_POPUP_UA = 3;
-const ALL_RULE_IDS = [RULE_ID_FRAME_HEADERS, RULE_ID_SIDEPANEL_UA, RULE_ID_POPUP_UA];
+const RULE_ID_ANDROID = 101;
+const RULE_ID_IOS = 102;
+const ALL_RULE_IDS = [RULE_ID_ANDROID, RULE_ID_IOS];
+const STORAGE_KEY_TABS = 'mobileTabProfiles';
+const STORAGE_KEY_DEFAULT_PROFILE = 'defaultDeviceProfile';
 
 const DEVICE_PROFILES = {
   android: {
@@ -16,8 +17,6 @@ const DEVICE_PROFILES = {
 
 function buildMobileRequestHeaders(profileKey) {
   const profile = DEVICE_PROFILES[profileKey] || DEVICE_PROFILES.android;
-  // Set mobile User-Agent and strip Client Hints so Instagram relies on the mobile UA
-  // without risking header-validation failures in declarativeNetRequest.
   return [
     { header: 'user-agent', operation: 'set', value: profile.userAgent },
     { header: 'sec-ch-ua', operation: 'remove' },
@@ -30,121 +29,78 @@ function buildMobileRequestHeaders(profileKey) {
   ];
 }
 
-const FRAME_REMOVE_HEADERS = [
-  { header: 'x-frame-options', operation: 'remove' },
-  { header: 'frame-options', operation: 'remove' },
-  { header: 'content-security-policy', operation: 'remove' },
-  { header: 'content-security-policy-report-only', operation: 'remove' },
-  { header: 'cross-origin-embedder-policy', operation: 'remove' },
-  { header: 'cross-origin-opener-policy', operation: 'remove' },
-  { header: 'cross-origin-resource-policy', operation: 'remove' },
-];
-
-const activeSidePanelPorts = new Set();
-
-async function getStoredProfile() {
-  const { deviceProfile } = await chrome.storage.local.get('deviceProfile');
-  return deviceProfile === 'ios' ? 'ios' : 'android';
+async function getDefaultProfile() {
+  const { [STORAGE_KEY_DEFAULT_PROFILE]: stored } = await chrome.storage.local.get(
+    STORAGE_KEY_DEFAULT_PROFILE
+  );
+  return stored === 'ios' ? 'ios' : 'android';
 }
 
-async function getPopupTabIds() {
-  const { popupTabIds } = await chrome.storage.session.get('popupTabIds');
-  return Array.isArray(popupTabIds) ? popupTabIds : [];
+async function getMobileTabsMap() {
+  const { [STORAGE_KEY_TABS]: map } = await chrome.storage.session.get(STORAGE_KEY_TABS);
+  return map && typeof map === 'object' ? { ...map } : {};
 }
 
-async function setPopupTabIds(ids) {
-  await chrome.storage.session.set({ popupTabIds: ids });
+async function saveMobileTabsMap(map) {
+  await chrome.storage.session.set({ [STORAGE_KEY_TABS]: map });
 }
 
-async function getDesktopInstagramTabIds(popupTabIds) {
-  try {
-    const tabs = await chrome.tabs.query({ url: 'https://*.instagram.com/*' });
-    return tabs
-      .map((t) => t.id)
-      .filter((id) => typeof id === 'number' && !popupTabIds.includes(id));
-  } catch (_) {
-    return [];
+async function syncSessionRules() {
+  const map = await getMobileTabsMap();
+  const androidTabIds = [];
+  const iosTabIds = [];
+
+  for (const [idStr, profile] of Object.entries(map)) {
+    const id = Number(idStr);
+    if (!Number.isInteger(id) || id < 0) continue;
+    if (profile === 'ios') {
+      iosTabIds.push(id);
+    } else {
+      androidTabIds.push(id);
+    }
   }
-}
-
-async function syncSessionRules(forceSidePanelActive = false) {
-  const profileKey = await getStoredProfile();
-  const popupTabIds = await getPopupTabIds();
-  const sidePanelActive = forceSidePanelActive || activeSidePanelPorts.size > 0;
 
   const addRules = [];
+  const resourceTypes = [
+    'main_frame',
+    'sub_frame',
+    'xmlhttprequest',
+    'script',
+    'stylesheet',
+    'image',
+    'font',
+    'media',
+    'other',
+  ];
 
-  if (sidePanelActive) {
-    // 1. Strip framing/CSP headers ONLY for sub_frame requests while Side Panel is open.
-    //    Avoids relying on tabIds: [-1], which can miss Side Panel iframe requests in Chrome.
-    //    Normal desktop Instagram tabs are main_frame and are unaffected.
+  if (androidTabIds.length > 0) {
     addRules.push({
-      id: RULE_ID_FRAME_HEADERS,
-      priority: 2,
-      action: {
-        type: 'modifyHeaders',
-        responseHeaders: FRAME_REMOVE_HEADERS,
-      },
-      condition: {
-        requestDomains: ['instagram.com'],
-        resourceTypes: ['sub_frame'],
-      },
-    });
-
-    // 2. Apply mobile UA to the Side Panel iframe and its subresources,
-    //    excluding normal desktop Instagram tabs so they stay in desktop mode.
-    const desktopTabIds = await getDesktopInstagramTabIds(popupTabIds);
-    const sidePanelUaCondition = {
-      requestDomains: ['instagram.com'],
-      resourceTypes: [
-        'sub_frame',
-        'xmlhttprequest',
-        'script',
-        'stylesheet',
-        'image',
-        'font',
-        'media',
-        'other',
-      ],
-    };
-    if (desktopTabIds.length > 0) {
-      sidePanelUaCondition.excludedTabIds = desktopTabIds;
-    }
-
-    addRules.push({
-      id: RULE_ID_SIDEPANEL_UA,
+      id: RULE_ID_ANDROID,
       priority: 1,
       action: {
         type: 'modifyHeaders',
-        requestHeaders: buildMobileRequestHeaders(profileKey),
+        requestHeaders: buildMobileRequestHeaders('android'),
       },
-      condition: sidePanelUaCondition,
+      condition: {
+        requestDomains: ['instagram.com'],
+        tabIds: androidTabIds,
+        resourceTypes,
+      },
     });
   }
 
-  if (popupTabIds.length > 0) {
-    // 3. Dedicated portrait pop-out windows: full mobile UA including main_frame.
+  if (iosTabIds.length > 0) {
     addRules.push({
-      id: RULE_ID_POPUP_UA,
+      id: RULE_ID_IOS,
       priority: 1,
       action: {
         type: 'modifyHeaders',
-        requestHeaders: buildMobileRequestHeaders(profileKey),
+        requestHeaders: buildMobileRequestHeaders('ios'),
       },
       condition: {
         requestDomains: ['instagram.com'],
-        tabIds: popupTabIds,
-        resourceTypes: [
-          'main_frame',
-          'sub_frame',
-          'xmlhttprequest',
-          'script',
-          'stylesheet',
-          'image',
-          'font',
-          'media',
-          'other',
-        ],
+        tabIds: iosTabIds,
+        resourceTypes,
       },
     });
   }
@@ -154,7 +110,56 @@ async function syncSessionRules(forceSidePanelActive = false) {
     addRules,
   });
 
-  return { profile: profileKey, activeRuleCount: addRules.length };
+  return map;
+}
+
+async function setPageSessionFlag(tabId, profileOrNull) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: (profile) => {
+        try {
+          if (profile) {
+            window.sessionStorage.setItem('__ig_story_mobile_profile__', profile);
+          } else {
+            window.sessionStorage.removeItem('__ig_story_mobile_profile__');
+          }
+        } catch (_) {
+          // Ignore storage restrictions
+        }
+      },
+      args: [profileOrNull],
+    });
+  } catch (_) {
+    // Tab may not yet be on instagram.com
+  }
+}
+
+async function enableMobileForTab(tabId, profileKey, shouldReload = true) {
+  const profile = profileKey === 'ios' ? 'ios' : 'android';
+  const map = await getMobileTabsMap();
+  map[String(tabId)] = profile;
+  await saveMobileTabsMap(map);
+  await syncSessionRules();
+  await setPageSessionFlag(tabId, profile);
+
+  if (shouldReload) {
+    await chrome.tabs.reload(tabId, { bypassCache: true });
+  }
+  return profile;
+}
+
+async function disableMobileForTab(tabId, shouldReload = true) {
+  const map = await getMobileTabsMap();
+  delete map[String(tabId)];
+  await saveMobileTabsMap(map);
+  await syncSessionRules();
+  await setPageSessionFlag(tabId, null);
+
+  if (shouldReload) {
+    await chrome.tabs.reload(tabId, { bypassCache: true });
+  }
 }
 
 async function initSidePanelBehavior() {
@@ -175,89 +180,113 @@ chrome.runtime.onStartup.addListener(async () => {
   await syncSessionRules();
 });
 
-chrome.runtime.onConnect.addListener((port) => {
-  if (port.name !== 'ig-sidepanel') return;
-  activeSidePanelPorts.add(port);
-  syncSessionRules(true).catch((err) =>
-    console.error('[IG Story Side Panel] sync on connect failed:', err)
-  );
-
-  port.onDisconnect.addListener(() => {
-    activeSidePanelPorts.delete(port);
-    syncSessionRules().catch((err) =>
-      console.error('[IG Story Side Panel] sync on disconnect failed:', err)
-    );
-  });
-});
-
 chrome.tabs.onRemoved.addListener(async (tabId) => {
-  const popupTabIds = await getPopupTabIds();
-  if (popupTabIds.includes(tabId)) {
-    const nextIds = popupTabIds.filter((id) => id !== tabId);
-    await setPopupTabIds(nextIds);
-    await syncSessionRules();
-    return;
-  }
-  if (activeSidePanelPorts.size > 0) {
-    await syncSessionRules();
-  }
-});
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (activeSidePanelPorts.size === 0) return;
-  if (changeInfo.url && changeInfo.url.includes('instagram.com')) {
-    syncSessionRules().catch(() => {});
-  } else if (changeInfo.status === 'loading' && tab?.url?.includes('instagram.com')) {
-    syncSessionRules().catch(() => {});
-  }
+  const map = await getMobileTabsMap();
+  if (!(String(tabId) in map)) return;
+  delete map[String(tabId)];
+  await saveMobileTabsMap(map);
+  await syncSessionRules();
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
 
-  if (message.type === 'ENSURE_RULES') {
-    syncSessionRules(true)
-      .then(({ profile, activeRuleCount }) =>
-        sendResponse({ ok: true, profile, activeRuleCount })
-      )
-      .catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
-
-  if (message.type === 'SET_PROFILE') {
-    const nextProfile = message.profile === 'ios' ? 'ios' : 'android';
-    chrome.storage.local
-      .set({ deviceProfile: nextProfile })
-      .then(() => syncSessionRules(true))
-      .then(({ profile, activeRuleCount }) =>
-        sendResponse({ ok: true, profile, activeRuleCount })
-      )
-      .catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
-
-  if (message.type === 'OPEN_POPUP_WINDOW') {
+  if (message.type === 'GET_TAB_STATE') {
     (async () => {
-      const profile = await getStoredProfile();
+      const tabId = message.tabId;
+      const map = await getMobileTabsMap();
+      const defaultProfile = await getDefaultProfile();
+      const activeProfile = typeof tabId === 'number' ? map[String(tabId)] || null : null;
+      sendResponse({
+        ok: true,
+        enabled: Boolean(activeProfile),
+        profile: activeProfile || defaultProfile,
+      });
+    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message.type === 'ENABLE_MOBILE_TAB') {
+    (async () => {
+      const { tabId, profile, reload = true } = message;
+      const chosen = profile === 'ios' || profile === 'android' ? profile : await getDefaultProfile();
+      await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: chosen });
+      const active = await enableMobileForTab(tabId, chosen, reload);
+      sendResponse({ ok: true, enabled: true, profile: active });
+    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message.type === 'DISABLE_MOBILE_TAB') {
+    (async () => {
+      const { tabId, reload = true } = message;
+      await disableMobileForTab(tabId, reload);
+      sendResponse({ ok: true, enabled: false });
+    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message.type === 'OPEN_MOBILE_INSTAGRAM_TAB') {
+    (async () => {
+      const profile =
+        message.profile === 'ios' || message.profile === 'android'
+          ? message.profile
+          : await getDefaultProfile();
+      await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: profile });
+
+      const tab = await chrome.tabs.create({ url: 'about:blank', active: true });
+      if (typeof tab.id === 'number') {
+        await enableMobileForTab(tab.id, profile, false);
+        await chrome.tabs.update(tab.id, {
+          url: `https://www.instagram.com/#__ig_mobile_story__:${profile}`,
+        });
+      }
+      sendResponse({ ok: true, tabId: tab.id, profile });
+    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message.type === 'OPEN_PORTRAIT_POPUP') {
+    (async () => {
+      const profile =
+        message.profile === 'ios' || message.profile === 'android'
+          ? message.profile
+          : await getDefaultProfile();
+      await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: profile });
+
       const win = await chrome.windows.create({
         url: 'about:blank',
         type: 'popup',
-        width: 420,
+        width: 430,
         height: 880,
         focused: true,
       });
       const tabId = win?.tabs?.[0]?.id;
       if (typeof tabId === 'number') {
-        const popupTabIds = await getPopupTabIds();
-        if (!popupTabIds.includes(tabId)) {
-          await setPopupTabIds([...popupTabIds, tabId]);
-        }
-        await syncSessionRules();
-        const targetPath = message.path === 'story' ? '/create/story/' : '/';
+        await enableMobileForTab(tabId, profile, false);
         await chrome.tabs.update(tabId, {
-          url: `https://www.instagram.com${targetPath}#__ig_mobile_story__:${profile}`,
+          url: `https://www.instagram.com/#__ig_mobile_story__:${profile}`,
         });
       }
+      sendResponse({ ok: true, tabId, profile });
+    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message.type === 'CONVERT_TAB_TO_PORTRAIT_WINDOW') {
+    (async () => {
+      const { tabId } = message;
+      if (typeof tabId !== 'number') {
+        sendResponse({ ok: false, error: '유효한 탭 ID가 없습니다.' });
+        return;
+      }
+      await chrome.windows.create({
+        tabId,
+        type: 'popup',
+        width: 430,
+        height: 880,
+        focused: true,
+      });
       sendResponse({ ok: true, tabId });
     })().catch((error) => sendResponse({ ok: false, error: String(error) }));
     return true;
