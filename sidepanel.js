@@ -603,38 +603,30 @@ chrome.runtime.onMessage.addListener((msg) => {
     } else if (msg.status === 'error') {
       setStatus(`첨부 오류: ${msg.error || ''}`, 'error', false);
     }
-  } else if (msg.type === 'IG_CAPTION_RESULT') {
-    if (msg.ok) {
-      const extra = [];
-      if (msg.transport) extra.push(msg.transport);
-      if (msg.hadSignedBody) extra.push('signed_body');
-      if (msg.serverCaptionPresent === true) extra.push('서버 반영 확인');
-      else if (msg.serverCaptionPresent === false) extra.push('서버 응답 캡션 미포함');
-      const detailText = extra.length ? ` · ${extra.join(', ')}` : '';
+  } else if (msg.type === 'IG_COMMENT_RESULT') {
+    if (msg.stage === 'posting') {
       setStatus(
-        `스토리 캡션("${msg.caption}") 전송 완료! (HTTP ${msg.status}${detailText})`,
+        `스토리 업로드 완료! 댓글("${msg.caption}")을 자동 등록하는 중...`,
+        'info',
+        false
+      );
+    } else if (msg.stage === 'done' && msg.ok) {
+      const viaText = msg.via ? ` · ${msg.via}` : '';
+      setStatus(
+        `스토리 댓글("${msg.caption}") 등록 완료! (HTTP ${msg.status}${viaText})`,
         'success',
         false
       );
       captionInput.value = '';
       updateCharCount();
     } else {
+      const detail = msg.detail ? ` (${msg.detail})` : '';
       setStatus(
-        `스토리 캡션 전송 응답: HTTP ${msg.status} (${msg.path || ''}). 표시되지 않으면 "사진 하단에도 문구 직접 합성" 옵션을 사용해 보세요.`,
+        `스토리는 업로드됐으나 댓글 자동 등록 실패${detail}. 상세 내용을 알려주시거나 "사진 하단 직접 합성" 옵션을 이용해 주세요.`,
         'error',
         false
       );
     }
-  } else if (msg.type === 'IG_CAPTION_DIAG') {
-    const posts = Array.isArray(msg.recentPosts) ? msg.recentPosts : [];
-    const summary = posts
-      .map((p) => `${p.via}:${p.path}${p.friendlyName ? `(${p.friendlyName})` : ''}`)
-      .join(' → ');
-    setStatus(
-      `사진 업로드는 감지됐으나 캡션 엔드포인트 미매칭 (${summary || '후속 POST 없음'}). 이 메시지를 알려주시면 바로 맞춰드릴게요.`,
-      'error',
-      false
-    );
   }
 });
 

@@ -306,17 +306,102 @@
     return origInputClick.apply(this, args);
   };
 
-  // 6. Inject pending Story caption into Instagram's Story configure request
-  //    (Instagram mobile web sends caption="" because its web UI lacks the caption bar).
+  // 6. Post-upload Story comment automation (+ caption injection on configure_to_story).
+  //    Uses the page's existing authenticated Instagram session strictly same-origin;
+  //    never stores or transmits credentials outside instagram.com.
   const CAPTION_STORAGE_KEY = '__ig_story_pending_caption__';
-  let lastRuploadAt = 0;
-  let captionInjectedSinceRupload = false;
-  let ruploadDiagTimer = null;
-  let postRuploadLog = [];
+  const capturedIgHeaders = {
+    'x-ig-app-id': '936619743392459',
+    'x-asbd-id': '129477',
+    'x-instagram-ajax': '',
+    'x-ig-www-claim': '',
+    'x-fb-lsd': '',
+  };
+  const capturedCometParams = {};
+  const COMET_CONTEXT_KEYS = [
+    'av',
+    '__d',
+    '__user',
+    '__a',
+    '__hs',
+    '__rev',
+    '__s',
+    '__hsi',
+    '__comet_req',
+    'fb_dtsg',
+    'jazoest',
+    'lsd',
+    '__spin_r',
+    '__spin_b',
+    '__spin_t',
+  ];
+  let lastCommentedMediaPk = null;
 
   function postToBridge(payload) {
     try {
       window.postMessage({ __igStorySidePanel: true, ...payload }, '*');
+    } catch (_) {
+      // Ignore
+    }
+  }
+
+  function getCookieValue(name) {
+    try {
+      const parts = document.cookie ? document.cookie.split('; ') : [];
+      for (const part of parts) {
+        const eq = part.indexOf('=');
+        if (eq > 0 && part.slice(0, eq) === name) {
+          return decodeURIComponent(part.slice(eq + 1));
+        }
+      }
+    } catch (_) {
+      // Ignore
+    }
+    return '';
+  }
+
+  function captureHeader(name, value) {
+    if (!name || !value) return;
+    const lower = String(name).toLowerCase();
+    if (lower in capturedIgHeaders) {
+      capturedIgHeaders[lower] = String(value);
+    }
+  }
+
+  function captureHeadersFromInit(headers) {
+    if (!headers) return;
+    try {
+      if (headers instanceof Headers) {
+        headers.forEach((v, k) => captureHeader(k, v));
+      } else if (Array.isArray(headers)) {
+        for (const [k, v] of headers) captureHeader(k, v);
+      } else if (typeof headers === 'object') {
+        for (const [k, v] of Object.entries(headers)) captureHeader(k, v);
+      }
+    } catch (_) {
+      // Ignore
+    }
+  }
+
+  function captureCometContextFromBody(body) {
+    try {
+      let params = null;
+      if (typeof body === 'string' && !body.trim().startsWith('{')) {
+        params = new URLSearchParams(body);
+      } else if (body instanceof URLSearchParams) {
+        params = body;
+      } else if (typeof FormData !== 'undefined' && body instanceof FormData) {
+        for (const key of COMET_CONTEXT_KEYS) {
+          const val = body.get(key);
+          if (typeof val === 'string' && val) capturedCometParams[key] = val;
+        }
+        return;
+      }
+      if (!params) return;
+      for (const key of COMET_CONTEXT_KEYS) {
+        const val = params.get(key);
+        if (val) capturedCometParams[key] = val;
+      }
     } catch (_) {
       // Ignore
     }
@@ -360,58 +445,6 @@
     }
   }
 
-  function isNoisyTelemetryPath(pathname) {
-    return /logging|\/bz|falco|qpl|ajax\/route-definition|ajax\/navigation/i.test(pathname);
-  }
-
-  function isRuploadUrl(rawUrl) {
-    return /rupload_ig(?:photo|video)/i.test(String(rawUrl || ''));
-  }
-
-  function extractSanitizedKeys(body) {
-    try {
-      if (!body) return { bodyType: 'empty', keys: [], friendlyName: '' };
-      if (typeof body === 'string') {
-        const t = body.trim();
-        if (t.startsWith('{') && t.endsWith('}')) {
-          const obj = JSON.parse(t);
-          return { bodyType: 'json', keys: Object.keys(obj).slice(0, 20), friendlyName: '' };
-        }
-        const p = new URLSearchParams(body);
-        const keys = Array.from(new Set(p.keys())).slice(0, 20);
-        return {
-          bodyType: 'form-string',
-          keys,
-          friendlyName: p.get('fb_api_req_friendly_name') || '',
-        };
-      }
-      if (body instanceof URLSearchParams) {
-        return {
-          bodyType: 'URLSearchParams',
-          keys: Array.from(new Set(body.keys())).slice(0, 20),
-          friendlyName: body.get('fb_api_req_friendly_name') || '',
-        };
-      }
-      if (typeof FormData !== 'undefined' && body instanceof FormData) {
-        const fn = body.get('fb_api_req_friendly_name');
-        return {
-          bodyType: 'FormData',
-          keys: Array.from(new Set(body.keys())).slice(0, 20),
-          friendlyName: typeof fn === 'string' ? fn : '',
-        };
-      }
-      if (typeof Blob !== 'undefined' && body instanceof Blob) {
-        return { bodyType: `Blob(${body.type || 'unknown'})`, keys: [], friendlyName: '' };
-      }
-      if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
-        return { bodyType: 'Binary', keys: [], friendlyName: '' };
-      }
-      return { bodyType: Object.prototype.toString.call(body), keys: [], friendlyName: '' };
-    } catch (_) {
-      return { bodyType: 'unknown', keys: [], friendlyName: '' };
-    }
-  }
-
   function isStoryConfigureRequest(rawUrl, body) {
     const pathname = parsePathname(rawUrl);
     if (/configure_to_story/i.test(pathname)) {
@@ -425,59 +458,15 @@
       if (body instanceof URLSearchParams && body.get('configure_mode') === '1') {
         return true;
       }
-      if (typeof FormData !== 'undefined' && body instanceof FormData && body.get('configure_mode') === '1') {
-        return true;
-      }
-    }
-    if (/\/(?:api\/)?graphql/i.test(pathname)) {
-      const info = extractSanitizedKeys(body);
       if (
-        info.friendlyName &&
-        /(?:Create|Publish|Configure|Upload).*Story|Story.*(?:Create|Publish|Configure|Upload)/i.test(
-          info.friendlyName
-        ) &&
-        !/Seen|Delete|Like|Reply|Viewer/i.test(info.friendlyName)
+        typeof FormData !== 'undefined' &&
+        body instanceof FormData &&
+        body.get('configure_mode') === '1'
       ) {
         return true;
       }
     }
     return false;
-  }
-
-  function recordPostForDiag(via, method, rawUrl, body) {
-    if (String(method || 'GET').toUpperCase() !== 'POST') return;
-    if (!getPendingCaption()) return;
-
-    const pathname = parsePathname(rawUrl);
-    if (isRuploadUrl(rawUrl)) {
-      lastRuploadAt = Date.now();
-      captionInjectedSinceRupload = false;
-      postRuploadLog = [{ via, path: pathname, bodyType: 'media-upload', keys: [], friendlyName: '' }];
-      if (ruploadDiagTimer) clearTimeout(ruploadDiagTimer);
-      ruploadDiagTimer = setTimeout(() => {
-        ruploadDiagTimer = null;
-        if (!captionInjectedSinceRupload && getPendingCaption()) {
-          postToBridge({
-            type: 'IG_CAPTION_DIAG',
-            ruploadSeen: true,
-            captionArmed: Boolean(getPendingCaption()),
-            recentPosts: postRuploadLog.slice(0, 6),
-          });
-        }
-      }, 6500);
-      return;
-    }
-
-    if (lastRuploadAt > 0 && Date.now() - lastRuploadAt < 15000 && !isNoisyTelemetryPath(pathname)) {
-      const meta = extractSanitizedKeys(body);
-      postRuploadLog.push({
-        via,
-        path: pathname,
-        bodyType: meta.bodyType,
-        keys: meta.keys,
-        friendlyName: meta.friendlyName,
-      });
-    }
   }
 
   function updateSignedBodyString(sb, caption) {
@@ -496,31 +485,6 @@
       // Not JSON signed_body
     }
     return { value: sb, updated: false };
-  }
-
-  function updateGraphqlVariablesString(rawVars, caption) {
-    if (typeof rawVars !== 'string') return { value: rawVars, updated: false };
-    try {
-      const parsed = JSON.parse(rawVars);
-      if (!parsed || typeof parsed !== 'object') return { value: rawVars, updated: false };
-      let updated = false;
-      if ('caption' in parsed) {
-        parsed.caption = caption;
-        updated = true;
-      } else if (parsed.input && typeof parsed.input === 'object') {
-        parsed.input.caption = caption;
-        updated = true;
-      } else if (parsed.data && typeof parsed.data === 'object') {
-        parsed.data.caption = caption;
-        updated = true;
-      }
-      if (updated) {
-        return { value: JSON.stringify(parsed), updated: true };
-      }
-    } catch (_) {
-      // Ignore
-    }
-    return { value: rawVars, updated: false };
   }
 
   function injectCaptionIntoString(str, caption) {
@@ -546,12 +510,6 @@
       if (sbRes.updated) {
         params.set('signed_body', sbRes.value);
         hadSignedBody = true;
-      }
-    }
-    if (params.has('variables')) {
-      const vRes = updateGraphqlVariablesString(params.get('variables'), caption);
-      if (vRes.updated) {
-        params.set('variables', vRes.value);
       }
     }
     params.set('caption', caption);
@@ -585,13 +543,6 @@
               body.set('signed_body', sbRes.value);
               hadSignedBody = true;
             }
-          }
-        }
-        if (body.has('variables')) {
-          const curVars = body.get('variables');
-          if (typeof curVars === 'string') {
-            const vRes = updateGraphqlVariablesString(curVars, caption);
-            if (vRes.updated) body.set('variables', vRes.value);
           }
         }
         body.set('caption', caption);
@@ -639,41 +590,348 @@
     return injectCaptionIntoBodySync(body, caption);
   }
 
-  function inspectConfigureResponseText(rawText) {
+  function normalizeMediaPk(raw) {
+    if (raw === null || raw === undefined) return null;
+    const str = String(raw).trim();
+    if (!str) return null;
+    const head = str.split('_')[0];
+    return /^\d{10,}$/.test(head) ? head : null;
+  }
+
+  function extractMediaPkFromJson(obj, depth = 0) {
+    if (!obj || typeof obj !== 'object' || depth > 6) return null;
+
+    if (typeof obj.body === 'string' && obj.body.trim().startsWith('{')) {
+      try {
+        const inner = JSON.parse(obj.body);
+        const found = extractMediaPkFromJson(inner, depth + 1);
+        if (found) return found;
+      } catch (_) {}
+    }
+
+    const directCandidates = [
+      obj.media?.pk,
+      obj.media?.id,
+      obj.media_dict?.pk,
+      obj.media_dict?.id,
+      obj.media_id,
+      obj.pk,
+      obj.id,
+    ];
+    for (const c of directCandidates) {
+      const pk = normalizeMediaPk(c);
+      if (pk) return pk;
+    }
+
+    if (obj.payload && typeof obj.payload === 'object') {
+      const pk = extractMediaPkFromJson(obj.payload, depth + 1);
+      if (pk) return pk;
+    }
+
+    if (Array.isArray(obj.medias)) {
+      for (const item of obj.medias) {
+        const pk = extractMediaPkFromJson(item, depth + 1);
+        if (pk) return pk;
+      }
+    }
+
+    if (Array.isArray(obj.posts)) {
+      for (const item of obj.posts) {
+        const pk = extractMediaPkFromJson(item, depth + 1);
+        if (pk) return pk;
+      }
+    }
+
+    return null;
+  }
+
+  function parseJsonSafe(rawText) {
     try {
       const cleaned = String(rawText || '').replace(/^for\s*\(\s*;\s*;\s*\)\s*;\s*/, '').trim();
-      if (!cleaned.startsWith('{')) return { hasMedia: false, serverCaptionPresent: null };
-      const json = JSON.parse(cleaned);
-      const media = json?.media || json?.payload?.media || null;
-      const capObj = media?.caption;
-      const capText =
-        typeof capObj === 'string'
-          ? capObj
-          : capObj && typeof capObj.text === 'string'
-          ? capObj.text
-          : null;
-      return {
-        hasMedia: Boolean(media?.pk || media?.id),
-        serverCaptionPresent: capText === null ? null : Boolean(capText.trim()),
-      };
+      if (!cleaned.startsWith('{') && !cleaned.startsWith('[')) return null;
+      return JSON.parse(cleaned);
     } catch (_) {
-      return { hasMedia: false, serverCaptionPresent: null };
+      return null;
     }
   }
 
-  function emitCaptionSent(detail) {
-    captionInjectedSinceRupload = true;
-    if (ruploadDiagTimer) {
-      clearTimeout(ruploadDiagTimer);
-      ruploadDiagTimer = null;
+  function buildIgWebHeaders(includeFormContentType = true) {
+    const headers = {
+      'X-Requested-With': 'XMLHttpRequest',
+      'X-IG-App-ID': capturedIgHeaders['x-ig-app-id'] || '936619743392459',
+      'X-ASBD-ID': capturedIgHeaders['x-asbd-id'] || '129477',
+    };
+    if (includeFormContentType) {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
     }
-    if (detail.ok) {
-      clearPendingCaption();
+    const csrf = getCookieValue('csrftoken');
+    if (csrf) headers['X-CSRFToken'] = csrf;
+    if (capturedIgHeaders['x-instagram-ajax']) {
+      headers['X-Instagram-AJAX'] = capturedIgHeaders['x-instagram-ajax'];
     }
+    if (capturedIgHeaders['x-ig-www-claim']) {
+      headers['X-IG-WWW-Claim'] = capturedIgHeaders['x-ig-www-claim'];
+    }
+    return headers;
+  }
+
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function fetchLatestOwnStoryPk(origFetchFn) {
+    const userId = getCookieValue('ds_user_id');
+    if (!userId || !/^\d+$/.test(userId)) return null;
+
+    const urls = [
+      `https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=${encodeURIComponent(userId)}`,
+      `https://www.instagram.com/api/v1/feed/user/${encodeURIComponent(userId)}/story/`,
+    ];
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    for (const url of urls) {
+      try {
+        const resp = await origFetchFn(url, {
+          method: 'GET',
+          credentials: 'include',
+          headers: buildIgWebHeaders(false),
+        });
+        if (!resp.ok) continue;
+        const data = parseJsonSafe(await resp.text());
+        if (!data) continue;
+
+        const items =
+          data?.reels_media?.[0]?.items ||
+          data?.reels?.[userId]?.items ||
+          data?.reel?.items ||
+          [];
+        if (!Array.isArray(items) || items.length === 0) continue;
+
+        // Pick the most recent Story item taken within the last 180 seconds.
+        const sorted = [...items].sort((a, b) => Number(b?.taken_at || 0) - Number(a?.taken_at || 0));
+        const newest = sorted[0];
+        const takenAt = Number(newest?.taken_at || 0);
+        if (takenAt > 0 && nowSec - takenAt > 180) continue;
+        const pk = normalizeMediaPk(newest?.pk || newest?.id);
+        if (pk) return pk;
+      } catch (_) {
+        // Try next endpoint
+      }
+    }
+    return null;
+  }
+
+  function getCommentGraphqlDocId() {
+    const names = [
+      'PolarisPostCommentInputRevampedMutation_instagramRelayOperation',
+      'PolarisPostCommentInputMutation_instagramRelayOperation',
+    ];
+    for (const name of names) {
+      try {
+        if (typeof window.require === 'function') {
+          const val = window.require(name);
+          if (typeof val === 'string' && /^\d+$/.test(val)) return val;
+          if (val && typeof val.default === 'string' && /^\d+$/.test(val.default)) {
+            return val.default;
+          }
+        }
+      } catch (_) {
+        // Module not loaded
+      }
+    }
+    return null;
+  }
+
+  function extractShortError(json, status) {
+    const msg =
+      json?.message ||
+      json?.error_title ||
+      json?.feedback_title ||
+      json?.errors?.[0]?.message ||
+      json?.errorSummary ||
+      '';
+    const clean = typeof msg === 'string' ? msg.trim().slice(0, 80) : '';
+    return clean ? `HTTP ${status} (${clean})` : `HTTP ${status}`;
+  }
+
+  async function postStoryComment(origFetchFn, mediaPk, commentText) {
+    const attempts = [];
+
+    // 1. REST web comment endpoint (same-origin)
+    try {
+      const resp = await origFetchFn(
+        `https://www.instagram.com/api/v1/web/comments/${encodeURIComponent(mediaPk)}/add/`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildIgWebHeaders(true),
+          body: new URLSearchParams({ comment_text: commentText }).toString(),
+        }
+      );
+      const text = await resp.text();
+      const json = parseJsonSafe(text);
+      const commentId = json?.id || json?.pk || json?.comment?.pk || json?.comment?.id || null;
+      if (resp.ok && (commentId || json?.status === 'ok')) {
+        return { ok: true, via: 'web/comments/add', status: resp.status, commentId: String(commentId || '') };
+      }
+      attempts.push(`web/comments:${extractShortError(json, resp.status)}`);
+    } catch (err) {
+      attempts.push(`web/comments:err`);
+    }
+
+    // 2. REST media comment endpoint (same-origin)
+    try {
+      const resp = await origFetchFn(
+        `https://www.instagram.com/api/v1/media/${encodeURIComponent(mediaPk)}/comment/`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildIgWebHeaders(true),
+          body: new URLSearchParams({ comment_text: commentText }).toString(),
+        }
+      );
+      const text = await resp.text();
+      const json = parseJsonSafe(text);
+      const commentId = json?.comment?.pk || json?.comment?.id || json?.id || json?.pk || null;
+      if (resp.ok && (commentId || json?.status === 'ok')) {
+        return { ok: true, via: 'media/comment', status: resp.status, commentId: String(commentId || '') };
+      }
+      attempts.push(`media/comment:${extractShortError(json, resp.status)}`);
+    } catch (err) {
+      attempts.push(`media/comment:err`);
+    }
+
+    // 3. GraphQL PolarisPostCommentInputRevampedMutation (if doc_id + fb_dtsg available in page)
+    const docId = getCommentGraphqlDocId();
+    if (docId && capturedCometParams.fb_dtsg) {
+      try {
+        const form = new URLSearchParams();
+        for (const [k, v] of Object.entries(capturedCometParams)) {
+          if (v) form.set(k, v);
+        }
+        form.set('fb_api_caller_class', 'RelayModern');
+        form.set('fb_api_req_friendly_name', 'PolarisPostCommentInputRevampedMutation');
+        form.set('server_timestamps', 'true');
+        form.set('doc_id', docId);
+        form.set(
+          'variables',
+          JSON.stringify({
+            data: { comment_text: commentText, media_id: String(mediaPk) },
+            root_connections: [],
+          })
+        );
+
+        const headers = buildIgWebHeaders(true);
+        headers['X-FB-Friendly-Name'] = 'PolarisPostCommentInputRevampedMutation';
+        if (capturedCometParams.lsd || capturedIgHeaders['x-fb-lsd']) {
+          headers['X-FB-LSD'] = capturedCometParams.lsd || capturedIgHeaders['x-fb-lsd'];
+        }
+
+        const resp = await origFetchFn('https://www.instagram.com/api/graphql', {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: form.toString(),
+        });
+        const json = parseJsonSafe(await resp.text());
+        const node = json?.data?.xig_comment_create?.comment || json?.data?.xig_comment_create;
+        const commentId = node?.pk || node?.id || null;
+        if (resp.ok && commentId) {
+          return { ok: true, via: 'graphql', status: resp.status, commentId: String(commentId) };
+        }
+        attempts.push(`graphql:${extractShortError(json, resp.status)}`);
+      } catch (_) {
+        attempts.push('graphql:err');
+      }
+    }
+
+    return {
+      ok: false,
+      via: 'all_failed',
+      detail: attempts.join(' / '),
+    };
+  }
+
+  async function handleStoryPublished(origFetchFn, detail) {
+    const { ok, status, caption, rawResponseText } = detail;
+    if (!ok || !caption) {
+      postToBridge({
+        type: 'IG_COMMENT_RESULT',
+        stage: 'failed',
+        ok: false,
+        status,
+        caption,
+        detail: `스토리 발행 응답 오류 (HTTP ${status})`,
+      });
+      return;
+    }
+
     postToBridge({
-      type: 'IG_CAPTION_RESULT',
-      ...detail,
+      type: 'IG_COMMENT_RESULT',
+      stage: 'posting',
+      ok: true,
+      status,
+      caption,
     });
+
+    const parsed = parseJsonSafe(rawResponseText);
+    let mediaPk = extractMediaPkFromJson(parsed);
+
+    // Wait briefly so Instagram finishes indexing the newly published Story.
+    await sleepMs(1000);
+
+    if (!mediaPk) {
+      mediaPk = await fetchLatestOwnStoryPk(origFetchFn);
+    }
+
+    if (!mediaPk) {
+      // Retry lookup once more in case Comet async processing took a moment.
+      await sleepMs(1500);
+      mediaPk = await fetchLatestOwnStoryPk(origFetchFn);
+    }
+
+    if (!mediaPk) {
+      postToBridge({
+        type: 'IG_COMMENT_RESULT',
+        stage: 'failed',
+        ok: false,
+        status,
+        caption,
+        detail: '업로드된 스토리의 media ID를 찾지 못했습니다.',
+      });
+      return;
+    }
+
+    if (lastCommentedMediaPk === mediaPk) {
+      return;
+    }
+    lastCommentedMediaPk = mediaPk;
+
+    const result = await postStoryComment(origFetchFn, mediaPk, caption);
+    if (result.ok) {
+      clearPendingCaption();
+      postToBridge({
+        type: 'IG_COMMENT_RESULT',
+        stage: 'done',
+        ok: true,
+        status: result.status,
+        via: result.via,
+        caption,
+        mediaPk,
+      });
+    } else {
+      lastCommentedMediaPk = null;
+      postToBridge({
+        type: 'IG_COMMENT_RESULT',
+        stage: 'failed',
+        ok: false,
+        status,
+        via: result.via,
+        caption,
+        mediaPk,
+        detail: result.detail || '댓글 등록 요청이 거부되었습니다.',
+      });
+    }
   }
 
   function cloneHeadersWithoutLength(headers) {
@@ -713,11 +971,11 @@
   window.fetch = async function patchedFetch(input, init) {
     const url = input instanceof Request ? input.url : String(input || '');
     const method = (init && init.method) || (input instanceof Request ? input.method : 'GET');
-    const caption = getPendingCaption();
+    if (init && init.headers) captureHeadersFromInit(init.headers);
+    if (input instanceof Request) captureHeadersFromInit(input.headers);
+    if (init && init.body) captureCometContextFromBody(init.body);
 
-    if (caption) {
-      recordPostForDiag('fetch', method, url, init ? init.body : null);
-    }
+    const caption = getPendingCaption();
 
     if (caption && String(method).toUpperCase() === 'POST') {
       try {
@@ -725,8 +983,9 @@
         let requestTextBody = null;
 
         if (!shouldIntercept && input instanceof Request && (!init || init.body === undefined)) {
-          if (/configure_to_story|\/api\/v1\/media\/configure|graphql/i.test(parsePathname(url))) {
+          if (/configure_to_story|\/api\/v1\/media\/configure/i.test(parsePathname(url))) {
             requestTextBody = await input.clone().text();
+            captureCometContextFromBody(requestTextBody);
             shouldIntercept = isStoryConfigureRequest(url, requestTextBody);
           }
         }
@@ -737,6 +996,7 @@
 
           if (input instanceof Request && (!init || init.body === undefined)) {
             const textBody = requestTextBody !== null ? requestTextBody : await input.clone().text();
+            captureCometContextFromBody(textBody);
             res = injectCaptionIntoBodySync(textBody, caption);
             const nextReq = res.modified ? cloneRequestWithBody(input, res.body) : input;
             response = await origFetch(nextReq);
@@ -754,26 +1014,19 @@
             response = await origFetch(input, init);
           }
 
-          if (res.modified) {
-            let responseMeta = { hasMedia: false, serverCaptionPresent: null };
-            try {
-              const respText = await response.clone().text();
-              responseMeta = inspectConfigureResponseText(respText);
-            } catch (_) {
-              // Ignore body read error
-            }
-            emitCaptionSent({
-              ok: response.ok,
-              status: response.status,
-              caption,
-              transport: 'fetch',
-              format: res.format,
-              hadSignedBody: res.hadSignedBody,
-              path: parsePathname(url),
-              hasMedia: responseMeta.hasMedia,
-              serverCaptionPresent: responseMeta.serverCaptionPresent,
-            });
+          let rawResponseText = '';
+          try {
+            rawResponseText = await response.clone().text();
+          } catch (_) {
+            // Ignore body read error
           }
+
+          handleStoryPublished(origFetch, {
+            ok: response.ok,
+            status: response.status,
+            caption,
+            rawResponseText,
+          });
           return response;
         }
       } catch (_) {
@@ -786,6 +1039,7 @@
 
   // Wrap XMLHttpRequest
   const origXhrOpen = XMLHttpRequest.prototype.open;
+  const origXhrSetHeader = XMLHttpRequest.prototype.setRequestHeader;
   const origXhrSend = XMLHttpRequest.prototype.send;
 
   XMLHttpRequest.prototype.open = function patchedXhrOpen(method, url, ...rest) {
@@ -794,33 +1048,32 @@
     return origXhrOpen.call(this, method, url, ...rest);
   };
 
+  XMLHttpRequest.prototype.setRequestHeader = function patchedXhrSetHeader(name, value) {
+    captureHeader(name, value);
+    return origXhrSetHeader.call(this, name, value);
+  };
+
   XMLHttpRequest.prototype.send = function patchedXhrSend(body) {
-    const caption = getPendingCaption();
     const url = this.__igStoryUrl || '';
     const method = this.__igStoryMethod || 'GET';
-
-    if (caption) {
-      recordPostForDiag('xhr', method, url, body);
+    if (method === 'POST' && body) {
+      captureCometContextFromBody(body);
     }
 
+    const caption = getPendingCaption();
+
     if (caption && method === 'POST' && isStoryConfigureRequest(url, body)) {
-      const attachResultListener = (meta) => {
+      const attachPublishListener = () => {
         this.addEventListener(
           'loadend',
           () => {
-            const responseMeta = inspectConfigureResponseText(
-              this.responseType === '' || this.responseType === 'text' ? this.responseText : ''
-            );
-            emitCaptionSent({
+            const rawResponseText =
+              this.responseType === '' || this.responseType === 'text' ? this.responseText : '';
+            handleStoryPublished(origFetch, {
               ok: this.status >= 200 && this.status < 300,
               status: this.status,
               caption,
-              transport: 'xhr',
-              format: meta.format,
-              hadSignedBody: meta.hadSignedBody,
-              path: parsePathname(url),
-              hasMedia: responseMeta.hasMedia,
-              serverCaptionPresent: responseMeta.serverCaptionPresent,
+              rawResponseText,
             });
           },
           { once: true }
@@ -830,26 +1083,54 @@
       if (typeof Blob !== 'undefined' && body instanceof Blob) {
         injectCaptionIntoBodyAsync(body, caption)
           .then((res) => {
-            if (res.modified) {
-              attachResultListener(res);
-              origXhrSend.call(this, res.body);
-            } else {
-              origXhrSend.call(this, body);
-            }
+            attachPublishListener();
+            origXhrSend.call(this, res.modified ? res.body : body);
           })
           .catch(() => {
+            attachPublishListener();
             origXhrSend.call(this, body);
           });
         return;
       }
 
       const res = injectCaptionIntoBodySync(body, caption);
-      if (res.modified) {
-        attachResultListener(res);
-        return origXhrSend.call(this, res.body);
-      }
+      attachPublishListener();
+      return origXhrSend.call(this, res.modified ? res.body : body);
     }
 
     return origXhrSend.call(this, body);
   };
+
+  // Allow Side Panel to retry commenting on the last uploaded Story without re-uploading.
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (!data || data.__igStorySidePanelCmd !== true) return;
+    if (data.type === 'IG_RETRY_COMMENT' && data.mediaPk && data.caption) {
+      postStoryComment(origFetch, String(data.mediaPk), String(data.caption)).then((result) => {
+        if (result.ok) {
+          clearPendingCaption();
+          postToBridge({
+            type: 'IG_COMMENT_RESULT',
+            stage: 'done',
+            ok: true,
+            status: result.status,
+            via: result.via,
+            caption: data.caption,
+            mediaPk: data.mediaPk,
+          });
+        } else {
+          postToBridge({
+            type: 'IG_COMMENT_RESULT',
+            stage: 'failed',
+            ok: false,
+            via: result.via,
+            caption: data.caption,
+            mediaPk: data.mediaPk,
+            detail: result.detail || '댓글 재시도 실패',
+          });
+        }
+      });
+    }
+  });
 })();

@@ -392,36 +392,26 @@
     return clean;
   }
 
-  // Forward Story caption injection result & diagnostics from spoof-main.js (MAIN world)
+  // Forward post-upload Story comment status from spoof-main.js (MAIN world)
   // via window.postMessage (CustomEvent.detail is stripped across V8 worlds in Chromium).
   window.addEventListener('message', (event) => {
     if (event.source !== window) return;
     const data = event.data;
     if (!data || data.__igStorySidePanel !== true) return;
 
-    if (data.type === 'IG_CAPTION_RESULT') {
-      if (data.ok) {
+    if (data.type === 'IG_COMMENT_RESULT') {
+      if (data.stage === 'done' && data.ok) {
         writeStoredCaption('');
       }
       notifyPanel({
-        type: 'IG_CAPTION_RESULT',
+        type: 'IG_COMMENT_RESULT',
+        stage: data.stage || '',
         ok: Boolean(data.ok),
         status: data.status,
+        via: data.via || '',
         caption: data.caption || '',
-        transport: data.transport || '',
-        format: data.format || '',
-        hadSignedBody: Boolean(data.hadSignedBody),
-        path: data.path || '',
-        hasMedia: Boolean(data.hasMedia),
-        serverCaptionPresent:
-          typeof data.serverCaptionPresent === 'boolean' ? data.serverCaptionPresent : null,
-      });
-    } else if (data.type === 'IG_CAPTION_DIAG') {
-      notifyPanel({
-        type: 'IG_CAPTION_DIAG',
-        ruploadSeen: Boolean(data.ruploadSeen),
-        captionArmed: Boolean(data.captionArmed),
-        recentPosts: Array.isArray(data.recentPosts) ? data.recentPosts : [],
+        mediaPk: data.mediaPk || '',
+        detail: data.detail || '',
       });
     }
   });
@@ -446,6 +436,20 @@
     if (msg.type === 'IG_SET_CAPTION') {
       const saved = writeStoredCaption(msg.caption);
       sendResponse({ ok: true, caption: saved });
+      return false;
+    }
+
+    if (msg.type === 'IG_RETRY_COMMENT') {
+      window.postMessage(
+        {
+          __igStorySidePanelCmd: true,
+          type: 'IG_RETRY_COMMENT',
+          mediaPk: msg.mediaPk,
+          caption: msg.caption,
+        },
+        '*'
+      );
+      sendResponse({ ok: true });
       return false;
     }
 

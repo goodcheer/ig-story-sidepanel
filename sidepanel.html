@@ -15,14 +15,14 @@
           <p class="subtitle" id="tab-status-text">상태 확인 중...</p>
         </div>
       </div>
-      <span class="version-badge">v2.5</span>
+      <span class="version-badge">v2.6</span>
     </header>
 
     <main class="content">
       <!-- Card 1: Photo & Caption Upload -->
       <section class="card">
         <div class="card-header">
-          <h2>1. 스토리 사진 · 캡션</h2>
+          <h2>1. 스토리 사진 · 댓글</h2>
           <button type="button" class="text-btn hidden" id="btn-clear-photo">지우기</button>
         </div>
 
@@ -51,19 +51,19 @@
 
         <div class="caption-box">
           <div class="caption-head">
-            <label for="caption-input">스토리 캡션 (하단 문구)</label>
+            <label for="caption-input">스토리 댓글 (업로드 직후 자동 등록)</label>
             <span class="char-count" id="caption-count">0 / 200</span>
           </div>
           <textarea
             id="caption-input"
             rows="2"
             maxlength="200"
-            placeholder="모바일의 '캡션 추가' 자리에 들어갈 문구를 입력하세요 (선택)"
+            placeholder="스토리 업로드 직후 자동으로 달 댓글 문구를 입력하세요 (선택)"
           ></textarea>
           <div class="caption-options">
             <label class="check-label">
               <input type="checkbox" id="chk-api-caption" checked />
-              <span>업로드 시 스토리 캡션(API) 자동 전송</span>
+              <span>업로드 직후 스토리에 자동 댓글 등록</span>
             </label>
             <label class="check-label">
               <input type="checkbox" id="chk-burn-caption" />
