@@ -662,24 +662,36 @@ btnOpenIg.addEventListener('click', async () => {
 });
 
 async function resizeForMobileKeepingSidePanel() {
-  if (isInstagramTab && activeTabId !== null && !mobileEnabled) {
-    await chrome.runtime.sendMessage({
-      type: 'ENABLE_MOBILE_TAB',
-      tabId: activeTabId,
-      profile: currentProfile,
-      reload: false,
-    });
+  let realTabWidth = null;
+  if (isInstagramTab && activeTabId !== null) {
+    if (!mobileEnabled) {
+      await chrome.runtime.sendMessage({
+        type: 'ENABLE_MOBILE_TAB',
+        tabId: activeTabId,
+        profile: currentProfile,
+        reload: false,
+      });
+    }
+    try {
+      const pong = await chrome.tabs.sendMessage(activeTabId, { type: 'IG_PING' });
+      if (typeof pong?.viewport?.width === 'number') {
+        realTabWidth = pong.viewport.width;
+      }
+    } catch (_) {
+      // Fall back to default calculation
+    }
   }
   const res = await chrome.runtime.sendMessage({
     type: 'RESIZE_FOR_MOBILE_SIDEPANEL',
     windowId: activeWindowId,
     sidePanelWidth: window.innerWidth,
+    realTabWidth,
   });
   if (res?.ok) {
     canRestoreWindow = true;
     renderTabUI();
     setStatus(
-      '사이드 패널을 유지한 채 모바일 너비로 조정했습니다. (상단 + → 스토리 메뉴 활성화)',
+      `모바일 너비(창 ${res.width}px)로 조정했습니다. 상단 + → 스토리 메뉴를 확인해 주세요.`,
       'success',
       false
     );

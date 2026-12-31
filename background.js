@@ -278,7 +278,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === 'RESIZE_FOR_MOBILE_SIDEPANEL') {
     (async () => {
-      const { windowId, sidePanelWidth } = message;
+      const { windowId, sidePanelWidth, realTabWidth } = message;
       const win =
         typeof windowId === 'number'
           ? await chrome.windows.get(windowId)
@@ -302,9 +302,25 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         await chrome.storage.session.set({ savedWindowBounds });
       }
 
-      const panelW = Number(sidePanelWidth) || 400;
-      // Keep tab viewport ~450px (< 768px for IG mobile header '+' and portrait) while Side Panel stays open.
-      const targetWidth = Math.max(760, Math.min(1080, Math.round(panelW + 460)));
+      // Compute actual horizontal overhead between outer window and page viewport:
+      // - Docked Side Panel (Chrome): overhead ~= sidePanelWidth (~380-420px)
+      // - Floating/Overlay Side Panel (Naver Whale, etc.): overhead ~= 0-20px
+      let chromeOverhead = 0;
+      if (
+        typeof realTabWidth === 'number' &&
+        realTabWidth > 100 &&
+        typeof win.width === 'number' &&
+        win.width >= realTabWidth
+      ) {
+        chromeOverhead = win.width - realTabWidth;
+      } else {
+        chromeOverhead = Number(sidePanelWidth) || 0;
+      }
+
+      // Target a real Instagram tab viewport of ~580px (< 768px triggers mobile top '+' header,
+      // and < 860px keeps portrait orientation) while keeping the Side Panel open.
+      const desiredTabWidth = 580;
+      const targetWidth = Math.max(540, Math.min(1150, Math.round(chromeOverhead + desiredTabWidth)));
       const targetHeight = Math.max(820, Math.min(win.height || 880, 960));
 
       if (win.state === 'maximized' || win.state === 'fullscreen') {
@@ -315,7 +331,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         height: targetHeight,
       });
 
-      sendResponse({ ok: true, windowId: win.id, width: targetWidth, height: targetHeight, canRestore: true });
+      sendResponse({
+        ok: true,
+        windowId: win.id,
+        width: targetWidth,
+        height: targetHeight,
+        chromeOverhead,
+        canRestore: true,
+      });
     })().catch((error) => sendResponse({ ok: false, error: String(error) }));
     return true;
   }
