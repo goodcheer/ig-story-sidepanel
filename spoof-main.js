@@ -721,98 +721,272 @@
     return null;
   }
 
-  function getCommentGraphqlDocId() {
-    const names = [
-      'PolarisPostCommentInputRevampedMutation_instagramRelayOperation',
-      'PolarisPostCommentInputMutation_instagramRelayOperation',
-    ];
-    for (const name of names) {
+  const DOCID_CACHE_KEY = '__ig_story_comment_docids_v1__';
+  const COMMENT_MUTATION_NAMES = [
+    'PolarisPostCommentInputRevampedMutation',
+    'PolarisPostCommentInputMutation',
+  ];
+  const OP_DOCID_RE =
+    /__d\("([A-Za-z0-9_]+)_instagramRelayOperation",\[\],\(function\([a-z,]+\)\{[a-z]\.exports="(\d{10,})"/g;
+
+  function readCachedDocIds() {
+    try {
+      const raw = window.sessionStorage.getItem(DOCID_CACHE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveCachedDocIds(map) {
+    try {
+      window.sessionStorage.setItem(DOCID_CACHE_KEY, JSON.stringify(map));
+    } catch (_) {
+      // Ignore
+    }
+  }
+
+  function extractDocIdsFromSource(source, outMap) {
+    if (typeof source !== 'string' || !source.includes('_instagramRelayOperation')) return;
+    OP_DOCID_RE.lastIndex = 0;
+    let m;
+    while ((m = OP_DOCID_RE.exec(source)) !== null) {
+      const name = m[1];
+      if (/Comment|Story/i.test(name)) {
+        outMap[name] = m[2];
+      }
+    }
+  }
+
+  function extractScriptUrlsFromHtml(html) {
+    const urls = [];
+    const seen = new Set();
+    const re = /<script[^>]+src="([^"]+)"/g;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const raw = m[1].replace(/&amp;/g, '&');
       try {
-        if (typeof window.require === 'function') {
-          const val = window.require(name);
-          if (typeof val === 'string' && /^\d+$/.test(val)) return val;
-          if (val && typeof val.default === 'string' && /^\d+$/.test(val.default)) {
-            return val.default;
-          }
+        const u = new URL(raw, window.location.origin);
+        if (/(^|\.)cdninstagram\.com$|(^|\.)fbcdn\.net$/.test(u.hostname) && !seen.has(u.href)) {
+          seen.add(u.href);
+          urls.push(u.href);
         }
-      } catch (_) {
-        // Module not loaded
+      } catch (_) {}
+    }
+    return urls;
+  }
+
+  function extractTokensFromPage() {
+    let fbDtsg = capturedCometParams.fb_dtsg || '';
+    let lsd = capturedCometParams.lsd || capturedIgHeaders['x-fb-lsd'] || '';
+
+    if (typeof window.require === 'function') {
+      if (!fbDtsg) {
+        try {
+          fbDtsg = window.require('DTSGInitialData')?.token || '';
+        } catch (_) {}
+      }
+      if (!lsd) {
+        try {
+          lsd = window.require('LSD')?.token || '';
+        } catch (_) {}
+      }
+    }
+
+    if (!fbDtsg || !lsd) {
+      try {
+        const scripts = document.querySelectorAll('script:not([src])');
+        for (const s of scripts) {
+          const txt = s.textContent || '';
+          if (!fbDtsg && txt.includes('DTSGInitialData')) {
+            const m = txt.match(/"DTSGInitialData",\[\],\{"token":"([^"]+)"/);
+            if (m) fbDtsg = m[1];
+          }
+          if (!lsd && txt.includes('"LSD"')) {
+            const m = txt.match(/"LSD",\[\],\{"token":"([^"]+)"/);
+            if (m) lsd = m[1];
+          }
+          if (fbDtsg && lsd) break;
+        }
+      } catch (_) {}
+    }
+
+    return { fbDtsg, lsd };
+  }
+
+  function pickCommentMutation(docMap) {
+    // Prefer any dedicated Story comment creation mutation if Instagram introduces one.
+    for (const [name, id] of Object.entries(docMap)) {
+      if (
+        /Story.*Comment.*Mutation|Comment.*Story.*Mutation/i.test(name) &&
+        !/Delete|Like|Unlike|Hide|Seen/i.test(name)
+      ) {
+        return { name, docId: id };
+      }
+    }
+    for (const name of COMMENT_MUTATION_NAMES) {
+      if (docMap[name]) {
+        return { name, docId: docMap[name] };
+      }
+    }
+    for (const [name, id] of Object.entries(docMap)) {
+      if (/CommentInput.*Mutation/i.test(name) && !/Delete|Like/i.test(name)) {
+        return { name, docId: id };
       }
     }
     return null;
   }
 
+  async function scanBundleUrls(origFetchFn, urls, docMap) {
+    const unique = urls.slice(0, 45);
+    const batchSize = 8;
+    for (let i = 0; i < unique.length; i += batchSize) {
+      const batch = unique.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (url) => {
+          try {
+            const res = await origFetchFn(url, { credentials: 'omit' });
+            if (res.ok) {
+              extractDocIdsFromSource(await res.text(), docMap);
+            }
+          } catch (_) {
+            // Ignore individual bundle fetch failure
+          }
+        })
+      );
+      if (pickCommentMutation(docMap)) return;
+    }
+  }
+
+  async function discoverCommentMutation(origFetchFn) {
+    const docMap = readCachedDocIds();
+
+    // 1. Check live window.require first (instant)
+    if (typeof window.require === 'function') {
+      for (const name of COMMENT_MUTATION_NAMES) {
+        try {
+          const val = window.require(`${name}_instagramRelayOperation`);
+          const id =
+            typeof val === 'string'
+              ? val
+              : val && typeof val.default === 'string'
+              ? val.default
+              : '';
+          if (/^\d{10,}$/.test(id)) docMap[name] = id;
+        } catch (_) {}
+      }
+    }
+    const directHit = pickCommentMutation(docMap);
+    if (directHit) {
+      saveCachedDocIds(docMap);
+      return { hit: directHit, docMap };
+    }
+
+    // 2. Scan JS bundles already loaded in this tab (browser HTTP cache hit, no cookies)
+    const loadedUrls = new Set();
+    try {
+      document.querySelectorAll('script[src]').forEach((el) => {
+        const src = el.getAttribute('src');
+        if (!src) return;
+        try {
+          const u = new URL(src, window.location.origin);
+          if (/(^|\.)cdninstagram\.com$|(^|\.)fbcdn\.net$/.test(u.hostname)) {
+            loadedUrls.add(u.href);
+          }
+        } catch (_) {}
+      });
+      if (typeof performance !== 'undefined' && performance.getEntriesByType) {
+        for (const entry of performance.getEntriesByType('resource')) {
+          if (entry.initiatorType !== 'script' || !entry.name) continue;
+          try {
+            const u = new URL(entry.name);
+            if (/(^|\.)cdninstagram\.com$|(^|\.)fbcdn\.net$/.test(u.hostname) && /\.js/i.test(u.pathname)) {
+              loadedUrls.add(u.href);
+            }
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
+    await scanBundleUrls(origFetchFn, Array.from(loadedUrls), docMap);
+    let hit = pickCommentMutation(docMap);
+    if (hit) {
+      saveCachedDocIds(docMap);
+      return { hit, docMap };
+    }
+
+    // 3. If comment bundle is lazy-loaded only on post pages, fetch one visible /p/... or /reel/... HTML
+    //    (read-only) to discover its script URLs and extract the comment mutation doc_id.
+    try {
+      const postLink = document.querySelector('a[href^="/p/"], a[href^="/reel/"]');
+      const href = postLink ? postLink.getAttribute('href') : '';
+      if (href) {
+        const pageUrl = new URL(href, window.location.origin).href;
+        const pageResp = await origFetchFn(pageUrl, {
+          method: 'GET',
+          credentials: 'include',
+          headers: { Accept: 'text/html,application/xhtml+xml' },
+        });
+        if (pageResp.ok) {
+          const html = await pageResp.text();
+          extractDocIdsFromSource(html, docMap);
+          if (!pickCommentMutation(docMap)) {
+            const extraUrls = extractScriptUrlsFromHtml(html).filter((u) => !loadedUrls.has(u));
+            await scanBundleUrls(origFetchFn, extraUrls, docMap);
+          }
+        }
+      }
+    } catch (_) {
+      // Ignore fallback scan error
+    }
+
+    hit = pickCommentMutation(docMap);
+    if (Object.keys(docMap).length > 0) {
+      saveCachedDocIds(docMap);
+    }
+    return { hit, docMap };
+  }
+
   function extractShortError(json, status) {
+    const err0 = Array.isArray(json?.errors) ? json.errors[0] : null;
     const msg =
       json?.message ||
       json?.error_title ||
       json?.feedback_title ||
-      json?.errors?.[0]?.message ||
+      err0?.description ||
+      err0?.summary ||
+      err0?.message ||
       json?.errorSummary ||
       '';
-    const clean = typeof msg === 'string' ? msg.trim().slice(0, 80) : '';
+    const clean = typeof msg === 'string' ? msg.trim().slice(0, 90) : '';
     return clean ? `HTTP ${status} (${clean})` : `HTTP ${status}`;
   }
 
   async function postStoryComment(origFetchFn, mediaPk, commentText) {
     const attempts = [];
 
-    // 1. REST web comment endpoint (same-origin)
+    // 1. Primary: GraphQL PolarisPostCommentInputRevampedMutation on POST /api/graphql
     try {
-      const resp = await origFetchFn(
-        `https://www.instagram.com/api/v1/web/comments/${encodeURIComponent(mediaPk)}/add/`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildIgWebHeaders(true),
-          body: new URLSearchParams({ comment_text: commentText }).toString(),
-        }
-      );
-      const text = await resp.text();
-      const json = parseJsonSafe(text);
-      const commentId = json?.id || json?.pk || json?.comment?.pk || json?.comment?.id || null;
-      if (resp.ok && (commentId || json?.status === 'ok')) {
-        return { ok: true, via: 'web/comments/add', status: resp.status, commentId: String(commentId || '') };
-      }
-      attempts.push(`web/comments:${extractShortError(json, resp.status)}`);
-    } catch (err) {
-      attempts.push(`web/comments:err`);
-    }
+      const { hit, docMap } = await discoverCommentMutation(origFetchFn);
+      const tokens = extractTokensFromPage();
 
-    // 2. REST media comment endpoint (same-origin)
-    try {
-      const resp = await origFetchFn(
-        `https://www.instagram.com/api/v1/media/${encodeURIComponent(mediaPk)}/comment/`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildIgWebHeaders(true),
-          body: new URLSearchParams({ comment_text: commentText }).toString(),
-        }
-      );
-      const text = await resp.text();
-      const json = parseJsonSafe(text);
-      const commentId = json?.comment?.pk || json?.comment?.id || json?.id || json?.pk || null;
-      if (resp.ok && (commentId || json?.status === 'ok')) {
-        return { ok: true, via: 'media/comment', status: resp.status, commentId: String(commentId || '') };
-      }
-      attempts.push(`media/comment:${extractShortError(json, resp.status)}`);
-    } catch (err) {
-      attempts.push(`media/comment:err`);
-    }
-
-    // 3. GraphQL PolarisPostCommentInputRevampedMutation (if doc_id + fb_dtsg available in page)
-    const docId = getCommentGraphqlDocId();
-    if (docId && capturedCometParams.fb_dtsg) {
-      try {
+      if (hit && (tokens.fbDtsg || tokens.lsd)) {
         const form = new URLSearchParams();
         for (const [k, v] of Object.entries(capturedCometParams)) {
           if (v) form.set(k, v);
         }
+        const userId = getCookieValue('ds_user_id');
+        if (userId && !form.has('av')) form.set('av', userId);
+        if (!form.has('__user')) form.set('__user', '0');
+        if (!form.has('__a')) form.set('__a', '1');
+        if (tokens.fbDtsg) form.set('fb_dtsg', tokens.fbDtsg);
+        if (tokens.lsd) form.set('lsd', tokens.lsd);
         form.set('fb_api_caller_class', 'RelayModern');
-        form.set('fb_api_req_friendly_name', 'PolarisPostCommentInputRevampedMutation');
+        form.set('fb_api_req_friendly_name', hit.name);
         form.set('server_timestamps', 'true');
-        form.set('doc_id', docId);
+        form.set('doc_id', hit.docId);
         form.set(
           'variables',
           JSON.stringify({
@@ -822,10 +996,8 @@
         );
 
         const headers = buildIgWebHeaders(true);
-        headers['X-FB-Friendly-Name'] = 'PolarisPostCommentInputRevampedMutation';
-        if (capturedCometParams.lsd || capturedIgHeaders['x-fb-lsd']) {
-          headers['X-FB-LSD'] = capturedCometParams.lsd || capturedIgHeaders['x-fb-lsd'];
-        }
+        headers['X-FB-Friendly-Name'] = hit.name;
+        if (tokens.lsd) headers['X-FB-LSD'] = tokens.lsd;
 
         const resp = await origFetchFn('https://www.instagram.com/api/graphql', {
           method: 'POST',
@@ -837,12 +1009,43 @@
         const node = json?.data?.xig_comment_create?.comment || json?.data?.xig_comment_create;
         const commentId = node?.pk || node?.id || null;
         if (resp.ok && commentId) {
-          return { ok: true, via: 'graphql', status: resp.status, commentId: String(commentId) };
+          return {
+            ok: true,
+            via: `graphql:${hit.name}`,
+            status: resp.status,
+            commentId: String(commentId),
+          };
         }
         attempts.push(`graphql:${extractShortError(json, resp.status)}`);
-      } catch (_) {
-        attempts.push('graphql:err');
+      } else {
+        const missing = [];
+        if (!hit) missing.push(`doc_id없음(발견:${Object.keys(docMap).length})`);
+        if (!tokens.fbDtsg && !tokens.lsd) missing.push('dtsg없음');
+        attempts.push(`graphql:skip(${missing.join(',')})`);
       }
+    } catch (_) {
+      attempts.push('graphql:err');
+    }
+
+    // 2. Fallback: mobile API host https://i.instagram.com/api/v1/media/{pk}/comment/
+    try {
+      const resp = await origFetchFn(
+        `https://i.instagram.com/api/v1/media/${encodeURIComponent(mediaPk)}/comment/`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildIgWebHeaders(true),
+          body: new URLSearchParams({ comment_text: commentText }).toString(),
+        }
+      );
+      const json = parseJsonSafe(await resp.text());
+      const commentId = json?.comment?.pk || json?.comment?.id || json?.id || json?.pk || null;
+      if (resp.ok && (commentId || json?.status === 'ok')) {
+        return { ok: true, via: 'i.media/comment', status: resp.status, commentId: String(commentId || '') };
+      }
+      attempts.push(`i.media/comment:${extractShortError(json, resp.status)}`);
+    } catch (_) {
+      attempts.push('i.media/comment:err');
     }
 
     return {
