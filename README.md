@@ -1,28 +1,32 @@
-# IG Story Side Panel (Chrome / Whale MV3 Extension · v2.7.0)
+# IG Story Side Panel
 
-사이드 패널을 메인 브라우저 창에 그대로 열어둔 채, **전용 모바일 세로 창(`430×880`)**을 연동해 인증된 인스타그램 세션으로 스토리를 연속 업로드할 수 있는 확장 프로그램입니다.
+Upload Instagram Stories from a desktop browser using your existing authenticated session — no credentials collected, no iframe embedding, no rotation lock.
 
-## 주요 특징
-- **웨일·크롬 모두 호환 (사이드 패널 겹침 해결)**:
-  - 메인 창을 억지로 줄이거나 `<iframe>`으로 띄우지 않고, 메인 창의 사이드 패널이 **별도 모바일 세로 창(`430×880`)**을 제어합니다.
-  - 네이버 웨일처럼 오버레이 방식 사이드 패널과 최소 창 너비 제한이 있는 브라우저에서도 사이드 패널이 인스타그램 화면을 덮지 않으며, `430×880` 뷰포트에서 상단 **`+ → 스토리`** 메뉴가 항상 표시됩니다.
-- **인증 정보 미수집**: 동일 브라우저 프로필의 로그인 쿠키(세션)를 그대로 공유하므로 계정 정보나 토큰을 수집하지 않습니다.
-- **기기 회전 검사 완벽 통과**: 물리적으로 세로 비율(`430×880`)인 전용 창 + `MAIN` world (`document_start`)의 `screen.orientation` / `matchMedia` / `User-Agent` 스푸핑이 함께 동작합니다.
-- **연속 스토리 업로드 자동화**: 이미 스토리가 1개 이상 올라가 있어도 사이드 패널에서 다음 사진을 선택하면 전용 모바일 창의 **`+ → 스토리`** 메뉴를 자동으로 열어 사진을 바로 첨부합니다.
-- **스토리 업로드 직후 자동 댓글 등록**: 스토리가 발행되면 새 스토리의 `media.pk`를 확인하고, 페이지 번들에서 최신 GraphQL `doc_id`(`PolarisPostCommentInputRevampedMutation`)를 자동 탐색해 댓글을 등록합니다 (`i.instagram.com` 폴백 및 사진 하단 Canvas 합성 옵션 지원).
+## Architecture
 
-## 설치 및 업데이트
+| File | World / Role | Responsibility |
+|---|---|---|
+| `manifest.json` | MV3 config | Permissions (`sidePanel`, `declarativeNetRequestWithHostAccess`, `storage`, `scripting`) and `instagram.com` content scripts. |
+| `background.js` | Service Worker (ESM) | Scopes per-tab mobile UA + strips `sec-ch-ua*` via DNR; creates/reuses the `430×880` portrait companion `popup` window. |
+| `spoof-main.js` | `MAIN` (`document_start`) | Activates only on flagged mobile tabs; spoofs portrait orientation, intercepts `input[type=file].click()` once, injects captions (including Comet `signed_body`), and posts follow-up Story comments via GraphQL / `i.instagram.com`. |
+| `content-bridge.js` | `ISOLATED` (`document_idle`) | Persists captions across navigations (`dataset` + `sessionStorage`), locates Story triggers (`+ → 스토리`), attaches `File` via `DataTransfer`, and forwards trusted `window.postMessage` events. |
+| `sidepanel.html` / `.css` / `.js` | Side Panel UI | Minimal Story composer (click, drag, or `⌘V`/`Ctrl+V` paste; optional live Canvas burn-in; `⌘Enter`/`Ctrl+Enter` attach). |
+
+## Install & Update
+
 ```bash
 git clone https://github.com/goodcheer/ig-story-sidepanel.git
-# 업데이트 시
+# update
 git pull
 ```
-1. 브라우저 확장앱 관리(`chrome://extensions` 또는 `whale://extensions`)에서 **개발자 모드** 활성화
-2. **압축해제된 확장 프로그램을 로드합니다**에서 `ig-story-sidepanel` 폴더 선택 (업데이트 시 **↻ 새로고침**)
 
-## 사용 방법
-1. 브라우저에서 `https://www.instagram.com`에 로그인된 상태인지 확인합니다.
-2. 툴바 아이콘을 눌러 사이드 패널을 엽니다.
-3. 사이드 패널에 스토리 사진을 드래그하거나 선택합니다.
-   - 전용 모바일 세로 창(`430×880`)이 자동으로 열리고(이미 열려 있으면 재사용), 상단 `+ → 스토리`로 이동해 사진이 바로 첨부됩니다.
-4. 모바일 창에서 **내 스토리에 추가**를 누르면 완료되며, 2번째·3번째 스토리도 메인 창의 사이드 패널에서 바로 이어서 올릴 수 있습니다.
+Load the folder in `chrome://extensions` or `whale://extensions` (**Developer mode → Load unpacked**).
+
+## Tests
+
+Zero-dependency property-based regression suite (`node:test`):
+
+```bash
+npm test            # run all property tests (~350 ms)
+npm run test:bench  # sorted per-test timing breakdown
+```

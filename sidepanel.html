@@ -3,129 +3,88 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>IG Story Side Panel</title>
+    <title>IG Story</title>
     <link rel="stylesheet" href="sidepanel.css" />
   </head>
   <body>
-    <header class="header">
+    <header class="topbar">
       <div class="brand">
-        <span class="status-dot" id="status-dot"></span>
-        <div>
-          <h1>IG Story Helper</h1>
-          <p class="subtitle" id="tab-status-text">상태 확인 중...</p>
-        </div>
+        <span class="dot" id="status-dot" aria-hidden="true"></span>
+        <h1>IG Story</h1>
       </div>
-      <span class="version-badge">v2.7</span>
+      <div class="segmented" role="group" aria-label="기기">
+        <button type="button" class="seg active" id="prof-android" data-profile="android">Android</button>
+        <button type="button" class="seg" id="prof-ios" data-profile="ios">iPhone</button>
+      </div>
     </header>
 
-    <main class="content">
-      <!-- Card 1: Photo & Caption Upload -->
-      <section class="card">
-        <div class="card-header">
-          <h2>1. 스토리 사진 · 댓글</h2>
-          <button type="button" class="text-btn hidden" id="btn-clear-photo">지우기</button>
+    <main class="stage">
+      <input
+        type="file"
+        id="file-input"
+        accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
+        hidden
+      />
+
+      <div class="canvas" id="dropzone" tabindex="0" role="button" aria-label="사진 추가">
+        <div class="empty" id="dropzone-empty">
+          <svg class="plus-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+          </svg>
+          <span>사진 추가</span>
         </div>
 
-        <input
-          type="file"
-          id="file-input"
-          accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
-          hidden
-        />
-
-        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="스토리 사진 선택 또는 드래그">
-          <div class="dropzone-empty" id="dropzone-empty">
-            <div class="drop-icon">+</div>
-            <div class="drop-title">사진을 여기에 끌어다 놓거나 클릭</div>
-            <div class="drop-sub">JPG · PNG · WebP · HEIC</div>
-          </div>
-
-          <div class="preview-wrap hidden" id="preview-wrap">
-            <img id="preview-img" alt="선택한 스토리 사진 미리보기" />
-            <div class="preview-meta">
-              <div class="preview-name" id="preview-name"></div>
-              <div class="preview-dim" id="preview-dim"></div>
-            </div>
-          </div>
+        <div class="preview hidden" id="preview-wrap">
+          <img id="preview-img" alt="스토리 미리보기" />
+          <button type="button" class="clear-btn" id="btn-clear-photo" aria-label="사진 제거">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" stroke-linecap="round" />
+            </svg>
+          </button>
         </div>
+      </div>
 
-        <div class="caption-box">
-          <div class="caption-head">
-            <label for="caption-input">스토리 댓글 (업로드 직후 자동 등록)</label>
-            <span class="char-count" id="caption-count">0 / 200</span>
-          </div>
+      <div class="composer">
+        <div class="field-wrap">
           <textarea
             id="caption-input"
             rows="2"
             maxlength="200"
-            placeholder="스토리 업로드 직후 자동으로 달 댓글 문구를 입력하세요 (선택)"
+            placeholder="문구 추가"
+            aria-label="문구 추가"
           ></textarea>
-          <div class="caption-options">
-            <label class="check-label">
-              <input type="checkbox" id="chk-api-caption" checked />
-              <span>업로드 직후 스토리에 자동 댓글 등록</span>
-            </label>
-            <label class="check-label">
-              <input type="checkbox" id="chk-burn-caption" />
-              <span>사진 하단에도 문구 직접 합성 (미리보기 반영)</span>
-            </label>
-          </div>
+          <span class="counter hidden" id="caption-count">0</span>
         </div>
 
-        <div class="action-row">
-          <button type="button" class="btn btn-primary" id="btn-upload" disabled>
-            모바일 창에 사진 첨부 (스토리 열기)
-          </button>
-          <button type="button" class="btn btn-ghost hidden" id="btn-cancel-armed">
-            대기 취소
-          </button>
+        <div class="toggles">
+          <label class="pill">
+            <input type="checkbox" id="chk-api-caption" checked />
+            <span>자동 댓글</span>
+          </label>
+          <label class="pill">
+            <input type="checkbox" id="chk-burn-caption" />
+            <span>이미지 합성</span>
+          </label>
         </div>
 
-        <p class="status-msg" id="upload-status">
-          사진을 선택하면 전용 모바일 세로 창(430×880)이 열리고 스토리 작성 화면에 자동 첨부됩니다.
-        </p>
-      </section>
-
-      <!-- Card 2: Companion Portrait Window Control -->
-      <section class="card">
-        <div class="card-header">
-          <h2>2. 전용 모바일 세로 창</h2>
-          <div class="segmented" role="group" aria-label="기기 프로필">
-            <button type="button" class="seg-btn active" id="prof-android" data-profile="android">
-              Android
-            </button>
-            <button type="button" class="seg-btn" id="prof-ios" data-profile="ios">
-              iPhone
-            </button>
-          </div>
+        <div class="actions">
+          <button type="button" class="btn-primary" id="btn-upload" disabled>스토리에 첨부</button>
+          <button type="button" class="btn-subtle hidden" id="btn-cancel-armed">취소</button>
         </div>
 
-        <div class="control-stack">
-          <button type="button" class="btn btn-secondary" id="btn-open-companion">
-            모바일 세로 창 열기 (430×880)
-          </button>
-          <button type="button" class="btn btn-ghost" id="btn-close-companion" disabled>
-            모바일 세로 창 닫기
-          </button>
-          <button type="button" class="btn btn-ghost hidden" id="btn-reset-desktop-tab">
-            메인 창의 인스타 탭을 데스크톱 모드로 복구
-          </button>
-        </div>
-      </section>
-
-      <!-- Card 3: Quick Guide -->
-      <section class="card guide-card">
-        <h2>사용 방법</h2>
-        <ol class="guide-list">
-          <li>메인 창은 그대로 두고 사이드 패널에서 스토리 사진과 캡션을 준비합니다.</li>
-          <li>사진을 선택하면 <strong>전용 모바일 세로 창(430×880)</strong>이 열리며(사이드 패널 겹침 없음), 상단 <code>+ → 스토리</code>를 자동 클릭해 사진을 첨부합니다.</li>
-          <li>모바일 창에서 <strong>내 스토리에 추가</strong>를 누르면 업로드 완료! 2번째·3번째 스토리도 사이드 패널에서 계속 이어서 올릴 수 있습니다.</li>
-        </ol>
-      </section>
+        <p class="toast hidden" id="upload-status" role="status" aria-live="polite"></p>
+      </div>
     </main>
 
-    <footer class="footer">
-      브라우저의 인증된 인스타그램 세션만 사용합니다 · 계정 정보 미수집
+    <footer class="dock">
+      <button type="button" class="dock-btn" id="btn-open-companion">
+        <span class="dot small" id="dock-dot" aria-hidden="true"></span>
+        <span id="dock-label">모바일 창</span>
+      </button>
+      <div class="dock-right">
+        <button type="button" class="dock-btn hidden" id="btn-reset-desktop-tab">데스크톱 복구</button>
+        <button type="button" class="dock-btn hidden" id="btn-close-companion">닫기</button>
+      </div>
     </footer>
 
     <script src="sidepanel.js"></script>

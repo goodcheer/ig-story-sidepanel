@@ -1,91 +1,82 @@
-const statusDot = document.getElementById('status-dot');
-const tabStatusText = document.getElementById('tab-status-text');
+// Side Panel controller: selects/pastes a photo, renders optional Canvas caption burn-in,
+// syncs pending text, and attaches files to the 430x880 companion mobile Instagram window.
 
-const fileInput = document.getElementById('file-input');
-const dropzone = document.getElementById('dropzone');
-const dropzoneEmpty = document.getElementById('dropzone-empty');
-const previewWrap = document.getElementById('preview-wrap');
-const previewImg = document.getElementById('preview-img');
-const previewName = document.getElementById('preview-name');
-const previewDim = document.getElementById('preview-dim');
-const btnClearPhoto = document.getElementById('btn-clear-photo');
-const captionInput = document.getElementById('caption-input');
-const captionCount = document.getElementById('caption-count');
-const chkApiCaption = document.getElementById('chk-api-caption');
-const chkBurnCaption = document.getElementById('chk-burn-caption');
-const btnUpload = document.getElementById('btn-upload');
-const btnCancelArmed = document.getElementById('btn-cancel-armed');
-const uploadStatus = document.getElementById('upload-status');
+const $ = (id) => document.getElementById(id);
 
-const profAndroidBtn = document.getElementById('prof-android');
-const profIosBtn = document.getElementById('prof-ios');
-const btnOpenCompanion = document.getElementById('btn-open-companion');
-const btnCloseCompanion = document.getElementById('btn-close-companion');
-const btnResetDesktopTab = document.getElementById('btn-reset-desktop-tab');
+const ui = {
+  statusDot: $('status-dot'),
+  dockDot: $('dock-dot'),
+  dockLabel: $('dock-label'),
+  fileInput: $('file-input'),
+  dropzone: $('dropzone'),
+  dropzoneEmpty: $('dropzone-empty'),
+  previewWrap: $('preview-wrap'),
+  previewImg: $('preview-img'),
+  btnClearPhoto: $('btn-clear-photo'),
+  captionInput: $('caption-input'),
+  captionCount: $('caption-count'),
+  chkApiCaption: $('chk-api-caption'),
+  chkBurnCaption: $('chk-burn-caption'),
+  btnUpload: $('btn-upload'),
+  btnCancelArmed: $('btn-cancel-armed'),
+  uploadStatus: $('upload-status'),
+  profAndroid: $('prof-android'),
+  profIos: $('prof-ios'),
+  btnOpenCompanion: $('btn-open-companion'),
+  btnCloseCompanion: $('btn-close-companion'),
+  btnResetDesktopTab: $('btn-reset-desktop-tab'),
+};
 
-let activeTabId = null;
-let activeWindowId = null;
-let activeTabMobile = false;
-let companion = null; // { tabId, windowId, profile } | null
-let currentProfile = 'android';
-let selectedFile = null;
-let selectedOriginalDataUrl = null;
-let selectedImageEl = null;
-let captionSyncTimer = null;
+const state = {
+  activeTabId: null,
+  activeWindowId: null,
+  activeTabMobile: false,
+  companion: null, // { tabId, windowId, profile } | null
+  profile: 'android',
+  file: null,
+  originalDataUrl: null,
+  imageEl: null,
+  captionTimer: null,
+};
 
-function setStatus(text, variant = '', showCancel = false) {
-  uploadStatus.textContent = text;
-  uploadStatus.className = 'status-msg' + (variant ? ` ${variant}` : '');
-  btnCancelArmed.classList.toggle('hidden', !showCancel);
+// ---------- UI State ----------
+function setToast(text = '', variant = '', showCancel = false) {
+  ui.uploadStatus.textContent = text;
+  ui.uploadStatus.className = 'toast' + (variant ? ` ${variant}` : '') + (text ? '' : ' hidden');
+  ui.btnCancelArmed.classList.toggle('hidden', !showCancel);
 }
 
-function getCaptionText() {
-  return captionInput.value.trim();
+function getCaption() {
+  return ui.captionInput.value.trim();
 }
 
-function updateCharCount() {
-  captionCount.textContent = `${captionInput.value.length} / 200`;
+function renderCounter() {
+  const len = ui.captionInput.value.length;
+  ui.captionCount.textContent = `${len}/200`;
+  ui.captionCount.classList.toggle('hidden', len === 0);
 }
 
-function renderProfileButtons(profile) {
-  currentProfile = profile === 'ios' ? 'ios' : 'android';
-  profAndroidBtn.classList.toggle('active', currentProfile === 'android');
-  profIosBtn.classList.toggle('active', currentProfile === 'ios');
+function renderProfile(profile) {
+  state.profile = profile === 'ios' ? 'ios' : 'android';
+  ui.profAndroid.classList.toggle('active', state.profile === 'android');
+  ui.profIos.classList.toggle('active', state.profile === 'ios');
 }
 
-function renderUI() {
-  if (companion) {
-    statusDot.className = 'status-dot mobile';
-    tabStatusText.textContent = `모바일 세로 창 연결됨 (430×880 · ${
-      currentProfile === 'ios' ? 'iPhone' : 'Android'
-    })`;
-    btnOpenCompanion.textContent = '모바일 세로 창 앞으로 가져오기';
-    btnOpenCompanion.classList.add('active-on');
-    btnCloseCompanion.disabled = false;
-  } else {
-    statusDot.className = 'status-dot desktop';
-    tabStatusText.textContent = '대기 중 · 사진 업로드 시 모바일 창 자동 실행';
-    btnOpenCompanion.textContent = '모바일 세로 창 열기 (430×880)';
-    btnOpenCompanion.classList.remove('active-on');
-    btnCloseCompanion.disabled = true;
-  }
-
-  btnResetDesktopTab.classList.toggle('hidden', !activeTabMobile);
+function renderChrome() {
+  const connected = Boolean(state.companion);
+  ui.statusDot.classList.toggle('live', connected);
+  ui.dockDot.classList.toggle('live', connected);
+  ui.dockLabel.textContent = connected ? '모바일 창 보기' : '모바일 창';
+  ui.btnCloseCompanion.classList.toggle('hidden', !connected);
+  ui.btnResetDesktopTab.classList.toggle('hidden', !state.activeTabMobile);
 }
 
-async function getActiveTab() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tabs[0] || null;
-}
-
-async function syncCaptionToTab(tabId) {
+// ---------- Companion Tab Sync ----------
+async function syncCaption(tabId) {
   if (typeof tabId !== 'number') return false;
-  const text = chkApiCaption.checked ? getCaptionText() : '';
+  const caption = ui.chkApiCaption.checked ? getCaption() : '';
   try {
-    const res = await chrome.tabs.sendMessage(tabId, {
-      type: 'IG_SET_CAPTION',
-      caption: text,
-    });
+    const res = await chrome.tabs.sendMessage(tabId, { type: 'IG_SET_CAPTION', caption });
     return Boolean(res?.ok);
   } catch (_) {
     return false;
@@ -93,31 +84,25 @@ async function syncCaptionToTab(tabId) {
 }
 
 async function refreshStatus() {
-  const tab = await getActiveTab();
-  activeTabId = typeof tab?.id === 'number' ? tab.id : null;
-  activeWindowId = typeof tab?.windowId === 'number' ? tab.windowId : null;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  state.activeTabId = typeof tab?.id === 'number' ? tab.id : null;
+  state.activeWindowId = typeof tab?.windowId === 'number' ? tab.windowId : null;
 
-  const state = await chrome.runtime.sendMessage({
-    type: 'GET_STATUS',
-    tabId: activeTabId,
-  });
-
-  if (state?.ok) {
-    companion = state.companion || null;
-    activeTabMobile = Boolean(
-      state.activeTabMobile && (!companion || companion.tabId !== activeTabId)
+  const res = await chrome.runtime.sendMessage({ type: 'GET_STATUS', tabId: state.activeTabId });
+  if (res?.ok) {
+    state.companion = res.companion || null;
+    state.activeTabMobile = Boolean(
+      res.activeTabMobile && (!state.companion || state.companion.tabId !== state.activeTabId)
     );
-    renderProfileButtons(companion?.profile || state.defaultProfile);
-
-    if (companion && chkApiCaption.checked && getCaptionText()) {
-      await syncCaptionToTab(companion.tabId);
+    renderProfile(state.companion?.profile || res.defaultProfile);
+    if (state.companion && ui.chkApiCaption.checked && getCaption()) {
+      await syncCaption(state.companion.tabId);
     }
   } else {
-    companion = null;
-    activeTabMobile = false;
+    state.companion = null;
+    state.activeTabMobile = false;
   }
-
-  renderUI();
+  renderChrome();
 }
 
 function waitForTabComplete(tabId, timeoutMs = 15000) {
@@ -130,29 +115,28 @@ function waitForTabComplete(tabId, timeoutMs = 15000) {
       clearTimeout(timer);
       resolve();
     };
-    const onUpdated = (id, changeInfo) => {
-      if (id === tabId && changeInfo.status === 'complete') {
-        finish();
-      }
+    const onUpdated = (id, info) => {
+      if (id === tabId && info.status === 'complete') finish();
     };
     const timer = setTimeout(finish, timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
   });
 }
 
-async function waitForBridgeReady(tabId, attempts = 16) {
+async function waitForBridge(tabId, attempts = 16) {
   for (let i = 0; i < attempts; i += 1) {
     try {
       const pong = await chrome.tabs.sendMessage(tabId, { type: 'IG_PING' });
       if (pong?.ok) return pong;
     } catch (_) {
-      // Wait and retry while page initializes
+      // Page still initializing
     }
     await new Promise((r) => setTimeout(r, 350));
   }
   return null;
 }
 
+// ---------- Canvas Caption Burn-in ----------
 function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -162,84 +146,80 @@ function readFileAsDataUrl(file) {
   });
 }
 
-function loadImageElement(src) {
+function loadImage(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('이미지를 디코딩할 수 없습니다.'));
+    img.onerror = () => reject(new Error('이미지 디코딩 실패'));
     img.src = src;
   });
 }
 
-function wrapTextLines(ctx, text, maxWidth) {
-  const paragraphs = text.split(/\r?\n/);
+function wrapLines(ctx, text, maxWidth) {
   const lines = [];
-
-  for (const para of paragraphs) {
+  for (const para of text.split(/\r?\n/)) {
     if (!para.trim()) {
       lines.push('');
       continue;
     }
-    let current = '';
+    let cur = '';
     for (const ch of Array.from(para)) {
-      const test = current + ch;
-      if (ctx.measureText(test).width > maxWidth && current.length > 0) {
-        lines.push(current.trimEnd());
-        current = ch.trimStart();
+      if (ctx.measureText(cur + ch).width > maxWidth && cur.length > 0) {
+        lines.push(cur.trimEnd());
+        cur = ch.trimStart();
       } else {
-        current = test;
+        cur += ch;
       }
     }
-    if (current) lines.push(current);
+    if (cur) lines.push(cur);
   }
   return lines;
 }
 
 function drawRoundedRect(ctx, x, y, w, h, r) {
-  const radius = Math.min(r, w / 2, h / 2);
+  const rad = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.arcTo(x + w, y, x + w, y + h, radius);
-  ctx.arcTo(x + w, y + h, x, y + h, radius);
-  ctx.arcTo(x, y + h, x, y, radius);
-  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
   ctx.closePath();
 }
 
-function renderCompositedDataUrl() {
-  if (!selectedOriginalDataUrl) return null;
-  const caption = getCaptionText();
-  if (!chkBurnCaption.checked || !caption || !selectedImageEl) {
-    return selectedOriginalDataUrl;
+function renderPhotoDataUrl() {
+  if (!state.originalDataUrl) return null;
+  const text = getCaption();
+  if (!ui.chkBurnCaption.checked || !text || !state.imageEl) {
+    return state.originalDataUrl;
   }
 
-  const w = selectedImageEl.naturalWidth;
-  const h = selectedImageEl.naturalHeight;
+  const w = state.imageEl.naturalWidth;
+  const h = state.imageEl.naturalHeight;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return selectedOriginalDataUrl;
+  if (!ctx) return state.originalDataUrl;
 
-  ctx.drawImage(selectedImageEl, 0, 0, w, h);
+  ctx.drawImage(state.imageEl, 0, 0, w, h);
 
   const fontSize = Math.max(20, Math.round(Math.min(w, h) * 0.042));
   const lineHeight = Math.round(fontSize * 1.38);
   const padX = Math.round(fontSize * 0.85);
   const padY = Math.round(fontSize * 0.55);
-  const maxTextWidth = Math.round(w * 0.82);
+  const maxWidth = Math.round(w * 0.82);
 
-  ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", sans-serif`;
+  ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  const lines = wrapTextLines(ctx, caption, maxTextWidth);
-  const widestLine = Math.min(
-    maxTextWidth,
-    Math.max(...lines.map((line) => ctx.measureText(line).width), fontSize * 2)
+  const lines = wrapLines(ctx, text, maxWidth);
+  const widest = Math.min(
+    maxWidth,
+    Math.max(...lines.map((l) => ctx.measureText(l).width), fontSize * 2)
   );
-
-  const boxW = Math.min(w - Math.round(w * 0.08), Math.round(widestLine + padX * 2));
+  const boxW = Math.min(w - Math.round(w * 0.08), Math.round(widest + padX * 2));
   const boxH = lines.length * lineHeight + padY * 2;
   const boxX = Math.round((w - boxW) / 2);
   const boxY = Math.max(Math.round(h * 0.1), Math.round(h * 0.84 - boxH));
@@ -251,389 +231,296 @@ function renderCompositedDataUrl() {
   ctx.fillStyle = '#ffffff';
   ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
   ctx.shadowBlur = Math.round(fontSize * 0.15);
-  const centerX = Math.round(w / 2);
-  lines.forEach((line, idx) => {
-    const y = boxY + padY + lineHeight * idx + lineHeight / 2;
-    ctx.fillText(line, centerX, y);
+  const cx = Math.round(w / 2);
+  lines.forEach((line, i) => {
+    ctx.fillText(line, cx, boxY + padY + lineHeight * i + lineHeight / 2);
   });
 
   return canvas.toDataURL('image/jpeg', 0.93);
 }
 
-function updateLivePreview() {
-  if (!selectedFile || !selectedOriginalDataUrl) return;
-  const dataUrl = renderCompositedDataUrl();
-  if (dataUrl) {
-    previewImg.src = dataUrl;
-  }
+function updatePreview() {
+  if (!state.file || !state.originalDataUrl) return;
+  const url = renderPhotoDataUrl();
+  if (url) ui.previewImg.src = url;
 }
 
-async function handleSelectedFile(file) {
+// ---------- Upload Flow ----------
+async function selectFile(file) {
   if (!file) return;
   if (!file.type.startsWith('image/')) {
-    setStatus('이미지 파일(JPG, PNG, WebP, HEIC)만 선택할 수 있습니다.', 'error', false);
+    setToast('이미지 파일만 지원합니다.', 'error');
     return;
   }
 
   try {
-    selectedFile = file;
-    selectedOriginalDataUrl = await readFileAsDataUrl(file);
-    selectedImageEl = null;
+    state.file = file;
+    state.originalDataUrl = await readFileAsDataUrl(file);
+    state.imageEl = await loadImage(state.originalDataUrl).catch(() => null);
 
-    try {
-      selectedImageEl = await loadImageElement(selectedOriginalDataUrl);
-    } catch (_) {
-      selectedImageEl = null;
-    }
+    updatePreview();
+    ui.dropzone.classList.add('has-photo');
+    ui.dropzoneEmpty.classList.add('hidden');
+    ui.previewWrap.classList.remove('hidden');
+    ui.btnUpload.disabled = false;
 
-    previewName.textContent = file.name;
-    if (selectedImageEl) {
-      previewDim.textContent = `${selectedImageEl.naturalWidth} × ${
-        selectedImageEl.naturalHeight
-      }px · ${(file.size / 1024).toFixed(1)} KB`;
-    } else {
-      previewDim.textContent = `${(file.size / 1024).toFixed(1)} KB`;
-    }
-
-    updateLivePreview();
-    dropzoneEmpty.classList.add('hidden');
-    previewWrap.classList.remove('hidden');
-    btnClearPhoto.classList.remove('hidden');
-    btnUpload.disabled = false;
-
-    await uploadSelectedFileToCompanion();
+    await attachToCompanion();
   } catch (err) {
-    setStatus(`파일을 읽지 못했습니다: ${String(err)}`, 'error', false);
+    setToast(`파일 오류: ${String(err)}`, 'error');
   }
 }
 
-async function uploadSelectedFileToCompanion() {
-  if (!selectedFile || !selectedOriginalDataUrl) return;
+function clearPhoto() {
+  state.file = null;
+  state.originalDataUrl = null;
+  state.imageEl = null;
+  ui.previewImg.removeAttribute('src');
+  ui.dropzone.classList.remove('has-photo');
+  ui.dropzoneEmpty.classList.remove('hidden');
+  ui.previewWrap.classList.add('hidden');
+  ui.btnUpload.disabled = true;
 
+  if (state.companion) {
+    chrome.tabs.sendMessage(state.companion.tabId, { type: 'IG_DISARM_FILE' }).catch(() => {});
+  }
+  setToast();
+}
+
+async function attachToCompanion() {
+  if (!state.file || !state.originalDataUrl) return;
   await refreshStatus();
-
-  setStatus('모바일 세로 창(430×880)을 준비하는 중...', 'info', false);
+  setToast('모바일 창 준비 중…', 'info');
 
   const ensured = await chrome.runtime.sendMessage({
     type: 'ENSURE_COMPANION_WINDOW',
-    profile: currentProfile,
-    anchorWindowId: activeWindowId,
+    profile: state.profile,
+    anchorWindowId: state.activeWindowId,
     focus: true,
   });
-
   if (!ensured?.ok || typeof ensured.tabId !== 'number') {
-    setStatus(`모바일 창 실행 실패: ${ensured?.error || ''}`, 'error', false);
+    setToast(`창 실행 실패: ${ensured?.error || ''}`, 'error');
     return;
   }
 
-  companion = {
-    tabId: ensured.tabId,
-    windowId: ensured.windowId,
-    profile: ensured.profile,
-  };
-  renderUI();
+  state.companion = { tabId: ensured.tabId, windowId: ensured.windowId, profile: ensured.profile };
+  renderChrome();
 
-  if (ensured.created) {
-    await waitForTabComplete(companion.tabId);
-  }
-
-  const pong = await waitForBridgeReady(companion.tabId);
-  if (!pong) {
-    setStatus(
-      '모바일 인스타그램 창이 로드 중입니다. 화면이 뜬 뒤 아래 "모바일 창에 사진 첨부"를 한 번 더 눌러 주세요.',
-      'error',
-      false
-    );
+  if (ensured.created) await waitForTabComplete(state.companion.tabId);
+  if (!(await waitForBridge(state.companion.tabId))) {
+    setToast('페이지 로드 후 다시 첨부해 주세요.', 'error');
     return;
   }
 
-  await syncCaptionToTab(companion.tabId);
+  await syncCaption(state.companion.tabId);
 
-  const shouldBurn =
-    chkBurnCaption.checked && Boolean(getCaptionText()) && Boolean(selectedImageEl);
-  const uploadDataUrl = shouldBurn ? renderCompositedDataUrl() : selectedOriginalDataUrl;
-  const uploadMime = shouldBurn ? 'image/jpeg' : selectedFile.type || 'image/jpeg';
-  const uploadName = shouldBurn
-    ? selectedFile.name.replace(/\.[^.]+$/, '') + '_caption.jpg'
-    : selectedFile.name;
-
+  const burn = ui.chkBurnCaption.checked && Boolean(getCaption()) && Boolean(state.imageEl);
+  const name = burn
+    ? state.file.name.replace(/\.[^.]+$/, '') + '_caption.jpg'
+    : state.file.name;
   const payload = {
     type: 'IG_INJECT_FILE',
-    name: uploadName,
-    mimeType: uploadMime,
-    dataUrl: uploadDataUrl,
+    name,
+    mimeType: burn ? 'image/jpeg' : state.file.type || 'image/jpeg',
+    dataUrl: burn ? renderPhotoDataUrl() : state.originalDataUrl,
     retried: false,
-    resized: true, // Companion window is already 430x880 portrait (< 768px)
   };
 
-  setStatus(`"${uploadName}"을(를) 모바일 창 스토리 화면으로 전달하는 중...`, 'info', false);
+  setToast('스토리 화면에 첨부 중…', 'info');
 
   try {
-    let res = await chrome.tabs.sendMessage(companion.tabId, payload);
+    let res = await chrome.tabs.sendMessage(state.companion.tabId, payload);
 
     if (res?.status === 'need_home') {
-      setStatus('모바일 창을 인스타 홈으로 이동해 + → 스토리 메뉴를 여는 중...', 'info', false);
-      await chrome.tabs.update(companion.tabId, { url: 'https://www.instagram.com/' });
-      await waitForTabComplete(companion.tabId);
-      await waitForBridgeReady(companion.tabId);
-      await syncCaptionToTab(companion.tabId);
-      res = await chrome.tabs.sendMessage(companion.tabId, { ...payload, retried: 'home' });
+      await chrome.tabs.update(state.companion.tabId, { url: 'https://www.instagram.com/' });
+      await waitForTabComplete(state.companion.tabId);
+      await waitForBridge(state.companion.tabId);
+      await syncCaption(state.companion.tabId);
+      res = await chrome.tabs.sendMessage(state.companion.tabId, { ...payload, retried: 'home' });
     }
 
     if (res?.status === 'try_create_story_url') {
-      setStatus('모바일 창을 /create/story/로 이동하는 중...', 'info', false);
-      await chrome.tabs.update(companion.tabId, {
-        url: 'https://www.instagram.com/create/story/',
-      });
-      await waitForTabComplete(companion.tabId);
-      await waitForBridgeReady(companion.tabId);
-      await syncCaptionToTab(companion.tabId);
-      res = await chrome.tabs.sendMessage(companion.tabId, { ...payload, retried: true });
+      await chrome.tabs.update(state.companion.tabId, { url: 'https://www.instagram.com/create/story/' });
+      await waitForTabComplete(state.companion.tabId);
+      await waitForBridge(state.companion.tabId);
+      await syncCaption(state.companion.tabId);
+      res = await chrome.tabs.sendMessage(state.companion.tabId, { ...payload, retried: true });
     }
 
     await chrome.runtime.sendMessage({ type: 'FOCUS_COMPANION_WINDOW' }).catch(() => {});
 
-    const captionNote =
-      chkApiCaption.checked && getCaptionText() ? ' (캡션 자동 전송 대기 중)' : '';
-
     if (res?.status === 'attached') {
-      setStatus(
-        `"${uploadName}" 첨부 완료!${captionNote} 모바일 창에서 '내 스토리에 추가'를 누르세요.`,
-        'success',
-        false
-      );
+      setToast("첨부 완료 · 모바일 창에서 '내 스토리에 추가'를 누르세요.", 'success');
     } else if (res?.status === 'armed') {
-      setStatus(
-        `"${uploadName}" 준비 완료${captionNote} → 모바일 창 상단 '+ → 스토리'를 누르면 자동 첨부됩니다.`,
-        'info',
-        true
-      );
+      setToast("준비 완료 · 모바일 창 상단 '+ → 스토리'를 누르세요.", 'info', true);
     } else {
-      setStatus(`첨부 실패: ${res?.error || '알 수 없는 오류'}`, 'error', false);
+      setToast(`첨부 실패: ${res?.error || '알 수 없는 오류'}`, 'error');
     }
   } catch (err) {
-    setStatus(`모바일 창 연결 오류: ${String(err)}`, 'error', false);
+    setToast(`연결 오류: ${String(err)}`, 'error');
   }
 }
 
-// Caption event listeners
-captionInput.addEventListener('input', () => {
-  updateCharCount();
-  updateLivePreview();
-
-  if (captionSyncTimer) clearTimeout(captionSyncTimer);
-  captionSyncTimer = setTimeout(async () => {
-    captionSyncTimer = null;
-    if (!companion) return;
-    const ok = await syncCaptionToTab(companion.tabId);
-    if (ok && chkApiCaption.checked && getCaptionText()) {
-      setStatus(
-        '스토리 캡션이 모바일 창과 동기화되었습니다. 스토리를 올리면 함께 전송됩니다.',
-        'info',
-        false
-      );
-    }
+// ---------- Event Wiring ----------
+ui.captionInput.addEventListener('input', () => {
+  renderCounter();
+  updatePreview();
+  clearTimeout(state.captionTimer);
+  state.captionTimer = setTimeout(() => {
+    if (state.companion) syncCaption(state.companion.tabId);
   }, 250);
 });
 
-chkApiCaption.addEventListener('change', async () => {
-  if (companion) {
-    await syncCaptionToTab(companion.tabId);
-  }
+ui.chkApiCaption.addEventListener('change', () => {
+  if (state.companion) syncCaption(state.companion.tabId);
 });
 
-chkBurnCaption.addEventListener('change', () => {
-  updateLivePreview();
-  if (selectedFile && chkBurnCaption.checked && getCaptionText()) {
-    setStatus(
-      '사진 하단 문구가 미리보기에 반영되었습니다. "모바일 창에 사진 첨부"를 눌러 적용하세요.',
-      'info',
-      false
-    );
-  }
+ui.chkBurnCaption.addEventListener('change', () => {
+  updatePreview();
 });
 
-// Photo dropzone & upload listeners
-dropzone.addEventListener('click', () => {
-  fileInput.value = '';
-  fileInput.click();
+ui.dropzone.addEventListener('click', (e) => {
+  if (e.target.closest('#btn-clear-photo')) return;
+  ui.fileInput.value = '';
+  ui.fileInput.click();
 });
 
-dropzone.addEventListener('keydown', (e) => {
+ui.dropzone.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault();
-    fileInput.value = '';
-    fileInput.click();
+    ui.fileInput.value = '';
+    ui.fileInput.click();
   }
 });
 
-fileInput.addEventListener('change', () => {
-  const file = fileInput.files?.[0];
-  if (file) handleSelectedFile(file);
+ui.fileInput.addEventListener('change', () => {
+  const file = ui.fileInput.files?.[0];
+  if (file) selectFile(file);
 });
 
 ['dragenter', 'dragover'].forEach((evt) => {
-  dropzone.addEventListener(evt, (e) => {
+  ui.dropzone.addEventListener(evt, (e) => {
     e.preventDefault();
-    e.stopPropagation();
-    dropzone.classList.add('dragover');
+    ui.dropzone.classList.add('dragover');
   });
 });
 
 ['dragleave', 'drop'].forEach((evt) => {
-  dropzone.addEventListener(evt, (e) => {
+  ui.dropzone.addEventListener(evt, (e) => {
     e.preventDefault();
-    e.stopPropagation();
-    dropzone.classList.remove('dragover');
+    ui.dropzone.classList.remove('dragover');
   });
 });
 
-dropzone.addEventListener('drop', (e) => {
+ui.dropzone.addEventListener('drop', (e) => {
   const file = e.dataTransfer?.files?.[0];
-  if (file) handleSelectedFile(file);
+  if (file) selectFile(file);
 });
 
-btnClearPhoto.addEventListener('click', async () => {
-  selectedFile = null;
-  selectedOriginalDataUrl = null;
-  selectedImageEl = null;
-  previewImg.removeAttribute('src');
-  dropzoneEmpty.classList.remove('hidden');
-  previewWrap.classList.add('hidden');
-  btnClearPhoto.classList.add('hidden');
-  btnUpload.disabled = true;
-
-  if (companion) {
-    chrome.tabs.sendMessage(companion.tabId, { type: 'IG_DISARM_FILE' }).catch(() => {});
-  }
-  setStatus(
-    '사진을 선택하면 전용 모바일 세로 창(430×880)이 열리고 스토리 작성 화면에 자동 첨부됩니다.',
-    '',
-    false
-  );
-});
-
-btnUpload.addEventListener('click', () => {
-  uploadSelectedFileToCompanion();
-});
-
-btnCancelArmed.addEventListener('click', async () => {
-  if (companion) {
-    chrome.tabs.sendMessage(companion.tabId, { type: 'IG_DISARM_FILE' }).catch(() => {});
-  }
-  setStatus('자동 첨부 대기를 취소했습니다.', '', false);
-});
-
-async function switchProfile(nextProfile) {
-  renderProfileButtons(nextProfile);
-  const res = await chrome.runtime.sendMessage({
-    type: 'SET_DEFAULT_PROFILE',
-    profile: nextProfile,
-  });
-  if (res?.ok && res.reloadedCompanion) {
-    setStatus(
-      `모바일 창을 ${nextProfile === 'ios' ? 'iPhone' : 'Android'} 모드로 전환했습니다.`,
-      'success',
-      false
-    );
-  }
-  await refreshStatus();
-}
-
-profAndroidBtn.addEventListener('click', () => switchProfile('android'));
-profIosBtn.addEventListener('click', () => switchProfile('ios'));
-
-btnOpenCompanion.addEventListener('click', async () => {
-  const res = await chrome.runtime.sendMessage({
-    type: 'ENSURE_COMPANION_WINDOW',
-    profile: currentProfile,
-    anchorWindowId: activeWindowId,
-    focus: true,
-  });
-  if (res?.ok) {
-    companion = { tabId: res.tabId, windowId: res.windowId, profile: res.profile };
-    renderUI();
-    setStatus(
-      res.created
-        ? '전용 모바일 세로 창(430×880)을 열었습니다. 사이드 패널에서 사진을 올리면 자동 첨부됩니다.'
-        : '열려 있는 모바일 세로 창을 앞으로 가져왔습니다.',
-      'success',
-      false
-    );
-    if (chkApiCaption.checked && getCaptionText()) {
-      if (res.created) await waitForTabComplete(companion.tabId);
-      const pong = await waitForBridgeReady(companion.tabId, 10);
-      if (pong) await syncCaptionToTab(companion.tabId);
+// Paste image directly from clipboard (Cmd+V / Ctrl+V)
+document.addEventListener('paste', (e) => {
+  const items = e.clipboardData?.items;
+  if (!items) return;
+  for (const item of items) {
+    if (item.type.startsWith('image/')) {
+      const file = item.getAsFile();
+      if (file) {
+        e.preventDefault();
+        selectFile(file);
+        return;
+      }
     }
   }
 });
 
-btnCloseCompanion.addEventListener('click', async () => {
-  await chrome.runtime.sendMessage({ type: 'CLOSE_COMPANION_WINDOW' });
-  companion = null;
-  renderUI();
-  setStatus('모바일 세로 창을 닫았습니다.', '', false);
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !ui.btnUpload.disabled) {
+    e.preventDefault();
+    attachToCompanion();
+  } else if (e.key === 'Escape' && !ui.btnCancelArmed.classList.contains('hidden')) {
+    ui.btnCancelArmed.click();
+  }
 });
 
-btnResetDesktopTab.addEventListener('click', async () => {
-  if (activeTabId === null) return;
-  await chrome.runtime.sendMessage({
-    type: 'DISABLE_MOBILE_TAB',
-    tabId: activeTabId,
-    reload: true,
+ui.btnClearPhoto.addEventListener('click', (e) => {
+  e.stopPropagation();
+  clearPhoto();
+});
+
+ui.btnUpload.addEventListener('click', () => attachToCompanion());
+
+ui.btnCancelArmed.addEventListener('click', () => {
+  if (state.companion) {
+    chrome.tabs.sendMessage(state.companion.tabId, { type: 'IG_DISARM_FILE' }).catch(() => {});
+  }
+  setToast();
+});
+
+async function switchProfile(next) {
+  renderProfile(next);
+  await chrome.runtime.sendMessage({ type: 'SET_DEFAULT_PROFILE', profile: next });
+  await refreshStatus();
+}
+
+ui.profAndroid.addEventListener('click', () => switchProfile('android'));
+ui.profIos.addEventListener('click', () => switchProfile('ios'));
+
+ui.btnOpenCompanion.addEventListener('click', async () => {
+  const res = await chrome.runtime.sendMessage({
+    type: 'ENSURE_COMPANION_WINDOW',
+    profile: state.profile,
+    anchorWindowId: state.activeWindowId,
+    focus: true,
   });
-  activeTabMobile = false;
-  renderUI();
-  setStatus('메인 창의 인스타그램 탭을 데스크톱 모드로 복구했습니다.', '', false);
+  if (!res?.ok) return;
+  state.companion = { tabId: res.tabId, windowId: res.windowId, profile: res.profile };
+  renderChrome();
+  if (ui.chkApiCaption.checked && getCaption()) {
+    if (res.created) await waitForTabComplete(state.companion.tabId);
+    if (await waitForBridge(state.companion.tabId, 10)) await syncCaption(state.companion.tabId);
+  }
+});
+
+ui.btnCloseCompanion.addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'CLOSE_COMPANION_WINDOW' });
+  state.companion = null;
+  renderChrome();
+  setToast();
+});
+
+ui.btnResetDesktopTab.addEventListener('click', async () => {
+  if (state.activeTabId === null) return;
+  await chrome.runtime.sendMessage({ type: 'DISABLE_MOBILE_TAB', tabId: state.activeTabId, reload: true });
+  state.activeTabMobile = false;
+  renderChrome();
 });
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (!msg || typeof msg.type !== 'string') return;
   if (msg.type === 'IG_INJECT_EVENT') {
     if (msg.status === 'attached') {
-      const captionNote =
-        chkApiCaption.checked && getCaptionText() ? ' (캡션 자동 전송 대기 중)' : '';
-      setStatus(
-        `"${msg.fileName}" 첨부 완료!${captionNote} 모바일 창에서 '내 스토리에 추가'를 누르세요.`,
-        'success',
-        false
-      );
+      setToast("첨부 완료 · 모바일 창에서 '내 스토리에 추가'를 누르세요.", 'success');
     } else if (msg.status === 'expired') {
-      setStatus('자동 첨부 대기 시간이 만료되었습니다. 다시 첨부 버튼을 눌러 주세요.', '', false);
+      setToast('대기 시간 만료', '');
     } else if (msg.status === 'error') {
-      setStatus(`첨부 오류: ${msg.error || ''}`, 'error', false);
+      setToast(`첨부 오류: ${msg.error || ''}`, 'error');
     }
   } else if (msg.type === 'IG_COMMENT_RESULT') {
     if (msg.stage === 'posting') {
-      setStatus(
-        `스토리 업로드 완료! 댓글("${msg.caption}")을 자동 등록하는 중...`,
-        'info',
-        false
-      );
+      setToast('댓글 등록 중…', 'info');
     } else if (msg.stage === 'done' && msg.ok) {
-      const viaText = msg.via ? ` · ${msg.via}` : '';
-      setStatus(
-        `스토리 댓글("${msg.caption}") 등록 완료! (HTTP ${msg.status}${viaText})`,
-        'success',
-        false
-      );
-      captionInput.value = '';
-      updateCharCount();
+      setToast(`댓글 등록 완료 (${msg.via || `HTTP ${msg.status}`})`, 'success');
+      ui.captionInput.value = '';
+      renderCounter();
     } else {
-      const detail = msg.detail ? ` (${msg.detail})` : '';
-      setStatus(
-        `스토리는 업로드됐으나 댓글 자동 등록 실패${detail}. 상세 내용을 알려주시거나 "사진 하단 직접 합성" 옵션을 이용해 주세요.`,
-        'error',
-        false
-      );
+      setToast(`댓글 등록 실패${msg.detail ? ` · ${msg.detail}` : ''}`, 'error');
     }
   }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  if (companion && companion.tabId === tabId) {
-    companion = null;
-    renderUI();
+  if (state.companion && state.companion.tabId === tabId) {
+    state.companion = null;
+    renderChrome();
   }
 });
 
@@ -641,5 +528,5 @@ chrome.tabs.onActivated.addListener(() => {
   refreshStatus().catch(() => {});
 });
 
-updateCharCount();
+renderCounter();
 refreshStatus().catch(() => {});

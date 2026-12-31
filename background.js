@@ -1,140 +1,102 @@
-const RULE_ID_ANDROID = 101;
-const RULE_ID_IOS = 102;
-const ALL_RULE_IDS = [RULE_ID_ANDROID, RULE_ID_IOS];
-const STORAGE_KEY_TABS = 'mobileTabProfiles';
-const STORAGE_KEY_COMPANION = 'companionTarget';
-const STORAGE_KEY_DEFAULT_PROFILE = 'defaultDeviceProfile';
+// Service worker: scopes mobile UA + strips sec-ch-ua* per tab via declarativeNetRequest,
+// and manages the single 430x880 portrait companion popup window controlled by the Side Panel.
+//
+// Message contract:
+//   GET_STATUS | ENSURE_COMPANION_WINDOW | FOCUS_COMPANION_WINDOW | CLOSE_COMPANION_WINDOW
+//   SET_DEFAULT_PROFILE | ENABLE_MOBILE_TAB | DISABLE_MOBILE_TAB
 
-const DEVICE_PROFILES = {
-  android: {
-    userAgent:
-      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
-  },
-  ios: {
-    userAgent:
-      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
-  },
+const RULE_IDS = { android: 101, ios: 102 };
+const ALL_RULE_IDS = [RULE_IDS.android, RULE_IDS.ios];
+const KEYS = { tabs: 'mobileTabProfiles', companion: 'companionTarget', profile: 'defaultDeviceProfile' };
+
+const USER_AGENTS = {
+  android:
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+  ios:
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
 };
 
-function buildMobileRequestHeaders(profileKey) {
-  const profile = DEVICE_PROFILES[profileKey] || DEVICE_PROFILES.android;
+const CH_HEADERS_TO_REMOVE = [
+  'sec-ch-ua',
+  'sec-ch-ua-mobile',
+  'sec-ch-ua-platform',
+  'sec-ch-ua-platform-version',
+  'sec-ch-ua-model',
+  'sec-ch-ua-full-version',
+  'sec-ch-ua-full-version-list',
+];
+
+const RESOURCE_TYPES = [
+  'main_frame',
+  'sub_frame',
+  'xmlhttprequest',
+  'script',
+  'stylesheet',
+  'image',
+  'font',
+  'media',
+  'other',
+];
+
+const normalizeProfile = (p) => (p === 'ios' ? 'ios' : 'android');
+
+function buildMobileHeaders(profile) {
   return [
-    { header: 'user-agent', operation: 'set', value: profile.userAgent },
-    { header: 'sec-ch-ua', operation: 'remove' },
-    { header: 'sec-ch-ua-mobile', operation: 'remove' },
-    { header: 'sec-ch-ua-platform', operation: 'remove' },
-    { header: 'sec-ch-ua-platform-version', operation: 'remove' },
-    { header: 'sec-ch-ua-model', operation: 'remove' },
-    { header: 'sec-ch-ua-full-version', operation: 'remove' },
-    { header: 'sec-ch-ua-full-version-list', operation: 'remove' },
+    { header: 'user-agent', operation: 'set', value: USER_AGENTS[normalizeProfile(profile)] },
+    ...CH_HEADERS_TO_REMOVE.map((header) => ({ header, operation: 'remove' })),
   ];
 }
 
 async function getDefaultProfile() {
-  const { [STORAGE_KEY_DEFAULT_PROFILE]: stored } = await chrome.storage.local.get(
-    STORAGE_KEY_DEFAULT_PROFILE
-  );
-  return stored === 'ios' ? 'ios' : 'android';
+  const { [KEYS.profile]: stored } = await chrome.storage.local.get(KEYS.profile);
+  return normalizeProfile(stored);
 }
 
-async function getMobileTabsMap() {
-  const { [STORAGE_KEY_TABS]: map } = await chrome.storage.session.get(STORAGE_KEY_TABS);
+async function getMobileTabs() {
+  const { [KEYS.tabs]: map } = await chrome.storage.session.get(KEYS.tabs);
   return map && typeof map === 'object' ? { ...map } : {};
 }
 
-async function saveMobileTabsMap(map) {
-  await chrome.storage.session.set({ [STORAGE_KEY_TABS]: map });
+async function saveMobileTabs(map) {
+  await chrome.storage.session.set({ [KEYS.tabs]: map });
 }
 
-async function getCompanionTarget() {
-  const { [STORAGE_KEY_COMPANION]: target } = await chrome.storage.session.get(
-    STORAGE_KEY_COMPANION
-  );
+async function getCompanion() {
+  const { [KEYS.companion]: target } = await chrome.storage.session.get(KEYS.companion);
   if (!target || typeof target.tabId !== 'number') return null;
-
   try {
     const tab = await chrome.tabs.get(target.tabId);
-    if (!tab) return null;
-    return { tabId: tab.id, windowId: tab.windowId };
+    return tab ? { tabId: tab.id, windowId: tab.windowId } : null;
   } catch (_) {
-    await chrome.storage.session.remove(STORAGE_KEY_COMPANION);
+    await chrome.storage.session.remove(KEYS.companion);
     return null;
   }
 }
 
-async function setCompanionTarget(target) {
-  if (!target) {
-    await chrome.storage.session.remove(STORAGE_KEY_COMPANION);
-  } else {
-    await chrome.storage.session.set({ [STORAGE_KEY_COMPANION]: target });
-  }
+async function setCompanion(target) {
+  if (target) await chrome.storage.session.set({ [KEYS.companion]: target });
+  else await chrome.storage.session.remove(KEYS.companion);
 }
 
 async function syncSessionRules() {
-  const map = await getMobileTabsMap();
-  const androidTabIds = [];
-  const iosTabIds = [];
+  const map = await getMobileTabs();
+  const grouped = { android: [], ios: [] };
 
-  for (const [idStr, profile] of Object.entries(map)) {
+  for (const [idStr, prof] of Object.entries(map)) {
     const id = Number(idStr);
-    if (!Number.isInteger(id) || id < 0) continue;
-    if (profile === 'ios') {
-      iosTabIds.push(id);
-    } else {
-      androidTabIds.push(id);
-    }
+    if (Number.isInteger(id) && id >= 0) grouped[normalizeProfile(prof)].push(id);
   }
 
-  const addRules = [];
-  const resourceTypes = [
-    'main_frame',
-    'sub_frame',
-    'xmlhttprequest',
-    'script',
-    'stylesheet',
-    'image',
-    'font',
-    'media',
-    'other',
-  ];
-
-  if (androidTabIds.length > 0) {
-    addRules.push({
-      id: RULE_ID_ANDROID,
+  const addRules = Object.entries(grouped)
+    .filter(([, ids]) => ids.length > 0)
+    .map(([prof, tabIds]) => ({
+      id: RULE_IDS[prof],
       priority: 1,
-      action: {
-        type: 'modifyHeaders',
-        requestHeaders: buildMobileRequestHeaders('android'),
-      },
-      condition: {
-        requestDomains: ['instagram.com'],
-        tabIds: androidTabIds,
-        resourceTypes,
-      },
-    });
-  }
+      action: { type: 'modifyHeaders', requestHeaders: buildMobileHeaders(prof) },
+      condition: { requestDomains: ['instagram.com'], tabIds, resourceTypes: RESOURCE_TYPES },
+    }));
 
-  if (iosTabIds.length > 0) {
-    addRules.push({
-      id: RULE_ID_IOS,
-      priority: 1,
-      action: {
-        type: 'modifyHeaders',
-        requestHeaders: buildMobileRequestHeaders('ios'),
-      },
-      condition: {
-        requestDomains: ['instagram.com'],
-        tabIds: iosTabIds,
-        resourceTypes,
-      },
-    });
-  }
-
-  await chrome.declarativeNetRequest.updateSessionRules({
-    removeRuleIds: ALL_RULE_IDS,
-    addRules,
-  });
-
+  await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: ALL_RULE_IDS, addRules });
   return map;
 }
 
@@ -145,75 +107,43 @@ async function setPageSessionFlag(tabId, profileOrNull) {
       world: 'MAIN',
       func: (profile) => {
         try {
-          if (profile) {
-            window.sessionStorage.setItem('__ig_story_mobile_profile__', profile);
-          } else {
-            window.sessionStorage.removeItem('__ig_story_mobile_profile__');
-          }
-        } catch (_) {
-          // Ignore storage restrictions
-        }
+          if (profile) window.sessionStorage.setItem('__ig_story_mobile_profile__', profile);
+          else window.sessionStorage.removeItem('__ig_story_mobile_profile__');
+        } catch (_) {}
       },
       args: [profileOrNull],
     });
-  } catch (_) {
-    // Tab may not yet be on instagram.com
-  }
+  } catch (_) {}
 }
 
-async function enableMobileForTab(tabId, profileKey, shouldReload = true) {
-  const profile = profileKey === 'ios' ? 'ios' : 'android';
-  const map = await getMobileTabsMap();
-  map[String(tabId)] = profile;
-  await saveMobileTabsMap(map);
+async function setMobileTab(tabId, profileOrNull, reload = true) {
+  const map = await getMobileTabs();
+  const profile = profileOrNull ? normalizeProfile(profileOrNull) : null;
+  if (profile) map[String(tabId)] = profile;
+  else delete map[String(tabId)];
+
+  await saveMobileTabs(map);
   await syncSessionRules();
   await setPageSessionFlag(tabId, profile);
-
-  if (shouldReload) {
-    await chrome.tabs.reload(tabId, { bypassCache: true });
-  }
+  if (reload) await chrome.tabs.reload(tabId, { bypassCache: true });
   return profile;
-}
-
-async function disableMobileForTab(tabId, shouldReload = true) {
-  const map = await getMobileTabsMap();
-  delete map[String(tabId)];
-  await saveMobileTabsMap(map);
-  await syncSessionRules();
-  await setPageSessionFlag(tabId, null);
-
-  if (shouldReload) {
-    await chrome.tabs.reload(tabId, { bypassCache: true });
-  }
 }
 
 async function ensureCompanionWindow(profileKey, anchorWindowId = null, focus = true) {
   const profile =
     profileKey === 'ios' || profileKey === 'android' ? profileKey : await getDefaultProfile();
-  await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: profile });
+  await chrome.storage.local.set({ [KEYS.profile]: profile });
 
-  const existing = await getCompanionTarget();
+  const existing = await getCompanion();
   if (existing) {
-    const map = await getMobileTabsMap();
-    const prevProfile = map[String(existing.tabId)];
-    if (prevProfile !== profile) {
-      await enableMobileForTab(existing.tabId, profile, true);
+    const map = await getMobileTabs();
+    if (map[String(existing.tabId)] !== profile) {
+      await setMobileTab(existing.tabId, profile, true);
     }
-    if (focus) {
-      try {
-        await chrome.windows.update(existing.windowId, { focused: true });
-      } catch (_) {}
-    }
-    return {
-      tabId: existing.tabId,
-      windowId: existing.windowId,
-      profile,
-      created: false,
-    };
+    if (focus) await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+    return { tabId: existing.tabId, windowId: existing.windowId, profile, created: false };
   }
 
-  // Position the 430x880 companion mobile window neatly on the left side of the main window
-  // so the Side Panel in the main browser window remains visible and never overlays Instagram.
   let left = 40;
   let top = 60;
   try {
@@ -238,12 +168,10 @@ async function ensureCompanionWindow(profileKey, anchorWindowId = null, focus = 
   });
 
   const tabId = win?.tabs?.[0]?.id;
-  if (typeof tabId !== 'number') {
-    throw new Error('모바일 전용 창을 생성하지 못했습니다.');
-  }
+  if (typeof tabId !== 'number') throw new Error('모바일 창을 생성하지 못했습니다.');
 
-  await enableMobileForTab(tabId, profile, false);
-  await setCompanionTarget({ tabId, windowId: win.id });
+  await setMobileTab(tabId, profile, false);
+  await setCompanion({ tabId, windowId: win.id });
   await chrome.tabs.update(tabId, {
     url: `https://www.instagram.com/#__ig_mobile_story__:${profile}`,
   });
@@ -251,131 +179,89 @@ async function ensureCompanionWindow(profileKey, anchorWindowId = null, focus = 
   return { tabId, windowId: win.id, profile, created: true };
 }
 
-async function initSidePanelBehavior() {
-  try {
-    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
-  } catch (err) {
-    console.error('[IG Story Side Panel] setPanelBehavior failed:', err);
-  }
+async function init() {
+  await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  await syncSessionRules();
 }
 
-chrome.runtime.onInstalled.addListener(async () => {
-  await initSidePanelBehavior();
-  await syncSessionRules();
-});
-
-chrome.runtime.onStartup.addListener(async () => {
-  await initSidePanelBehavior();
-  await syncSessionRules();
-});
+chrome.runtime.onInstalled.addListener(init);
+chrome.runtime.onStartup.addListener(init);
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
-  const companion = await getCompanionTarget();
-  if (companion && companion.tabId === tabId) {
-    await setCompanionTarget(null);
-  }
-
-  const map = await getMobileTabsMap();
+  const companion = await getCompanion();
+  if (companion?.tabId === tabId) await setCompanion(null);
+  const map = await getMobileTabs();
   if (!(String(tabId) in map)) return;
   delete map[String(tabId)];
-  await saveMobileTabsMap(map);
+  await saveMobileTabs(map);
   await syncSessionRules();
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (!message || typeof message.type !== 'string') return false;
+const handlers = {
+  async GET_STATUS({ tabId }) {
+    const [map, defaultProfile, companion] = await Promise.all([
+      getMobileTabs(),
+      getDefaultProfile(),
+      getCompanion(),
+    ]);
+    const activeProfile = typeof tabId === 'number' ? map[String(tabId)] || null : null;
+    return {
+      ok: true,
+      defaultProfile,
+      activeTabMobile: Boolean(activeProfile),
+      activeProfile: activeProfile || defaultProfile,
+      companion: companion
+        ? { ...companion, profile: map[String(companion.tabId)] || defaultProfile }
+        : null,
+    };
+  },
 
-  if (message.type === 'GET_STATUS') {
-    (async () => {
-      const { tabId } = message;
-      const map = await getMobileTabsMap();
-      const defaultProfile = await getDefaultProfile();
-      const companion = await getCompanionTarget();
-      const activeProfile = typeof tabId === 'number' ? map[String(tabId)] || null : null;
-      const companionProfile = companion ? map[String(companion.tabId)] || defaultProfile : null;
+  async ENSURE_COMPANION_WINDOW({ profile, anchorWindowId, focus }) {
+    return { ok: true, ...(await ensureCompanionWindow(profile, anchorWindowId, focus !== false)) };
+  },
 
-      sendResponse({
-        ok: true,
-        defaultProfile,
-        activeTabMobile: Boolean(activeProfile),
-        activeProfile: activeProfile || defaultProfile,
-        companion: companion
-          ? {
-              tabId: companion.tabId,
-              windowId: companion.windowId,
-              profile: companionProfile,
-            }
-          : null,
-      });
-    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
+  async FOCUS_COMPANION_WINDOW() {
+    const companion = await getCompanion();
+    if (!companion) return { ok: false, error: '열려 있는 모바일 창이 없습니다.' };
+    await chrome.windows.update(companion.windowId, { focused: true });
+    return { ok: true, focused: true };
+  },
 
-  if (message.type === 'ENSURE_COMPANION_WINDOW') {
-    ensureCompanionWindow(message.profile, message.anchorWindowId, message.focus !== false)
-      .then((res) => sendResponse({ ok: true, ...res }))
-      .catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
+  async CLOSE_COMPANION_WINDOW() {
+    const companion = await getCompanion();
+    if (companion) {
+      await chrome.windows.remove(companion.windowId);
+      await setCompanion(null);
+    }
+    return { ok: true };
+  },
 
-  if (message.type === 'FOCUS_COMPANION_WINDOW') {
-    (async () => {
-      const companion = await getCompanionTarget();
-      if (companion) {
-        await chrome.windows.update(companion.windowId, { focused: true });
-        sendResponse({ ok: true, focused: true });
-      } else {
-        sendResponse({ ok: false, error: '열려 있는 모바일 창이 없습니다.' });
-      }
-    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
+  async SET_DEFAULT_PROFILE({ profile }) {
+    const next = normalizeProfile(profile);
+    await chrome.storage.local.set({ [KEYS.profile]: next });
+    const companion = await getCompanion();
+    if (companion) await setMobileTab(companion.tabId, next, true);
+    return { ok: true, profile: next, reloadedCompanion: Boolean(companion) };
+  },
 
-  if (message.type === 'CLOSE_COMPANION_WINDOW') {
-    (async () => {
-      const companion = await getCompanionTarget();
-      if (companion) {
-        await chrome.windows.remove(companion.windowId);
-        await setCompanionTarget(null);
-      }
-      sendResponse({ ok: true });
-    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
+  async ENABLE_MOBILE_TAB({ tabId, profile, reload = true }) {
+    const chosen =
+      profile === 'ios' || profile === 'android' ? profile : await getDefaultProfile();
+    await chrome.storage.local.set({ [KEYS.profile]: chosen });
+    return { ok: true, enabled: true, profile: await setMobileTab(tabId, chosen, reload) };
+  },
 
-  if (message.type === 'SET_DEFAULT_PROFILE') {
-    (async () => {
-      const profile = message.profile === 'ios' ? 'ios' : 'android';
-      await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: profile });
-      const companion = await getCompanionTarget();
-      if (companion) {
-        await enableMobileForTab(companion.tabId, profile, true);
-      }
-      sendResponse({ ok: true, profile, reloadedCompanion: Boolean(companion) });
-    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
+  async DISABLE_MOBILE_TAB({ tabId, reload = true }) {
+    await setMobileTab(tabId, null, reload);
+    return { ok: true, enabled: false };
+  },
+};
 
-  if (message.type === 'ENABLE_MOBILE_TAB') {
-    (async () => {
-      const { tabId, profile, reload = true } = message;
-      const chosen =
-        profile === 'ios' || profile === 'android' ? profile : await getDefaultProfile();
-      await chrome.storage.local.set({ [STORAGE_KEY_DEFAULT_PROFILE]: chosen });
-      const active = await enableMobileForTab(tabId, chosen, reload);
-      sendResponse({ ok: true, enabled: true, profile: active });
-    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
-
-  if (message.type === 'DISABLE_MOBILE_TAB') {
-    (async () => {
-      const { tabId, reload = true } = message;
-      await disableMobileForTab(tabId, reload);
-      sendResponse({ ok: true, enabled: false });
-    })().catch((error) => sendResponse({ ok: false, error: String(error) }));
-    return true;
-  }
-
-  return false;
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  const fn = msg && typeof msg.type === 'string' ? handlers[msg.type] : null;
+  if (!fn) return false;
+  fn(msg)
+    .then(sendResponse)
+    .catch((err) => sendResponse({ ok: false, error: String(err) }));
+  return true;
 });

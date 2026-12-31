@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "IG Story Side Panel",
-  "version": "2.7.0",
-  "description": "사이드 패널은 메인 창에 유지하고, 전용 모바일 세로 창(430×880)을 연동해 인증된 세션으로 인스타그램 스토리 사진과 캡션을 연속 업로드합니다.",
+  "version": "2.8.0",
+  "description": "Upload Instagram Stories from a desktop Side Panel using your authenticated session.",
   "permissions": [
     "sidePanel",
     "declarativeNetRequestWithHostAccess",
