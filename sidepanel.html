@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>IG Story Side Panel</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <header class="toolbar">
+      <div class="brand">
+        <span class="status-dot" id="status-dot" title="모바일 세로 모드 준비 중"></span>
+        <span class="brand-title">IG Story</span>
+      </div>
+
+      <div class="toolbar-actions">
+        <button type="button" class="icon-btn" id="btn-home" title="인스타그램 홈">
+          홈
+        </button>
+        <button type="button" class="icon-btn" id="btn-reload" title="새로고침">
+          ↻
+        </button>
+        <button
+          type="button"
+          class="icon-btn profile-btn"
+          id="btn-profile"
+          title="모바일 기기 프로필 전환 (Android / iPhone)"
+        >
+          Android
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
+          id="btn-popup"
+          title="로그인이 안 보이거나 쿠키가 차단될 때 별도 세로 창으로 열기"
+        >
+          새 창 ↗
+        </button>
+      </div>
+    </header>
+
+    <section class="upload-bar" id="dropzone" aria-label="스토리 사진 빠른 첨부">
+      <input
+        type="file"
+        id="quick-file-input"
+        accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
+        hidden
+      />
+      <div class="upload-row">
+        <button type="button" class="primary-btn" id="btn-pick-file">
+          사진 선택 / 드래그
+        </button>
+        <span class="upload-hint" id="upload-status">
+          사진을 놓거나 아래 인스타에서 바로 스토리를 올리세요
+        </span>
+        <button type="button" class="cancel-btn hidden" id="btn-cancel-file">
+          취소
+        </button>
+      </div>
+    </section>
+
+    <main class="stage">
+      <div class="frame-shell">
+        <div class="loading-overlay" id="loading-overlay">
+          <div class="spinner"></div>
+          <p>모바일 세로 모드 준비 중...</p>
+        </div>
+        <iframe
+          id="ig-frame"
+          title="Instagram Mobile Web"
+          allow="camera; microphone; clipboard-read; clipboard-write"
+        ></iframe>
+      </div>
+    </main>
+
+    <footer class="footer-note">
+      브라우저의 인증된 인스타그램 세션을 그대로 사용합니다 · 계정 정보 미수집
+    </footer>
+
+    <script src="sidepanel.js"></script>
+  </body>
+</html>
